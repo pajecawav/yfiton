@@ -48,6 +48,8 @@ enum Command {
     AddInhibitor { name: String },
     /// Remove a named inhibitor
     RemoveInhibitor { name: String },
+    /// Print shell completions to stdout
+    Completions { shell: clap_complete::Shell },
 }
 
 fn main() {
@@ -78,6 +80,12 @@ fn run(cmd: Command) -> i32 {
 
     let result: zbus::Result<()> = (|| {
         match cmd {
+            Command::Completions { shell } => {
+                use clap::CommandFactory;
+                let mut cmd = Cli::command();
+                clap_complete::generate(shell, &mut cmd, "yfiton-client", &mut std::io::stdout());
+                return Ok(());
+            }
             Command::ToggleCc => call(&conn, "ToggleControlCenter")?,
             Command::ShowCc => call_bool(&conn, "ControlCenterVisibility", true)?,
             Command::HideCc => call_bool(&conn, "ControlCenterVisibility", false)?,

@@ -1,0 +1,15 @@
+[Unit]
+Description=yfiton notification daemon
+Documentation=https://github.com/pajecawav/yfiton
+PartOf=graphical-session.target
+After=graphical-session.target
+
+[Service]
+Type=dbus
+BusName=org.freedesktop.Notifications
+ExecStart=@bindir@/yfiton
+Slice=session.slice
+Restart=on-failure
+
+[Install]
+WantedBy=graphical-session.target

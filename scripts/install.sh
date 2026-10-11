@@ -1,14 +1,33 @@
 #!/usr/bin/env bash
-# Development install: builds yfiton and copies the binary to ~/.local/bin.
-# Full packaging (dbus services, systemd unit, completions, PKGBUILD)
-# arrives in milestone 7.
+# Dev install: builds both binaries and installs everything user-local.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT"
 
 cargo build --release
-install -Dm755 target/release/yfiton "$HOME/.local/bin/yfiton"
-echo "installed: $HOME/.local/bin/yfiton"
-echo "note: org.freedesktop.Notifications can only be owned by one daemon;"
-echo "stop your current notification daemon (e.g. swaync) before running yfiton."
+
+BINDIR="${XDG_BIN_HOME:-$HOME/.local/bin}"
+DATA_HOME="${XDG_DATA_HOME:-$HOME/.local/share}"
+
+install -Dm755 target/release/yfiton "$BINDIR/yfiton"
+install -Dm755 target/release/yfiton-client "$BINDIR/yfiton-client"
+
+# D-Bus activation service for the control API
+sed "s|@bindir@|$BINDIR|g" \
+  data/io.github.pajecawav.yfiton.cc.service.in \
+  > "$DATA_HOME/dbus-1/services/io.github.pajecawav.yfiton.cc.service"
+
+# systemd user unit
+UNIT_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user"
+sed "s|@bindir@|$BINDIR|g" data/yfiton.service.in > "$UNIT_DIR/yfiton.service"
+
+echo "installed:"
+echo "  $BINDIR/yfiton"
+echo "  $BINDIR/yfiton-client"
+echo "  $DATA_HOME/dbus-1/services/io.github.pajecawav.yfiton.cc.service"
+echo "  $UNIT_DIR/yfiton.service"
+echo
+echo "remember: only one daemon may own org.freedesktop.Notifications;"
+echo "stop your current notification daemon (swaync) before starting yfiton."
+echo "config: ~/.config/yfiton/config.json, theme: ~/.config/yfiton/style.css"
