@@ -1,5 +1,6 @@
 //! Control center: notification history store (swaync's notiModel
-//! equivalent), grouped notification list, DnD toggle and Clear All.
+//! equivalent), config-driven widget stack, grouped notification list,
+//! DnD toggle, Clear All, calendar, backlight, buttons and scripting hooks.
 
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -14,9 +15,10 @@ use gtk4::pango;
 use gtk4::prelude::*;
 use gtk4_layer_shell::{Edge, KeyboardMode, Layer, LayerShell};
 
-use crate::config::Config;
+use crate::config::{ButtonDef, Config, WidgetConfig};
 use crate::dbus_server::{CLOSED_DISMISSED, DbusCommand, SharedState, UiEvent};
 use crate::params::NotifyParams;
+use crate::scripts;
 
 /// Ordered notification store backing the CC list.
 #[derive(Default)]
@@ -47,8 +49,13 @@ impl Store {
         self.order.len()
     }
 
+    #[allow(dead_code)] // clippy's is_empty heuristic pairs with len()
     pub fn is_empty(&self) -> bool {
         self.order.is_empty()
+    }
+
+    pub fn latest(&self) -> Option<&NotifyParams> {
+        self.order.first().and_then(|id| self.map.get(id))
     }
 
     /// Grouped view preserving overall recency order of groups.
@@ -72,12 +79,14 @@ impl Store {
 
 pub struct ControlCenter {
     pub win: gtk::Window,
+    root: gtk::Box,
     list_box: gtk::ListBox,
     placeholder: gtk::Label,
     count_label: gtk::Label,
     store: RefCell<Store>,
     dbus: mpsc::Sender<DbusCommand>,
     shared: Arc<SharedState>,
+    cfg: RefCell<Config>,
 }
 
 impl ControlCenter {
@@ -103,38 +112,9 @@ impl ControlCenter {
         root.set_margin_bottom(12);
         root.set_margin_start(12);
         root.set_margin_end(12);
+        win.set_child(Some(&root));
 
-        // Header: title + count + DnD + Clear All
-        let header = gtk::Box::new(gtk::Orientation::Horizontal, 8);
-        let title = gtk::Label::new(Some("Notifications"));
-        title.add_css_class("cc-title");
-        title.set_hexpand(true);
-        title.set_halign(gtk::Align::Start);
-        header.append(&title);
-        let count_label = gtk::Label::new(None);
-        count_label.add_css_class("cc-count");
-        header.append(&count_label);
-
-        let shared_dnd = shared.clone();
-        let dnd = gtk::Switch::new();
-        dnd.set_active(shared.dnd.load(Ordering::Relaxed));
-        dnd.connect_active_notify(move |sw| {
-            shared_dnd.dnd.store(sw.is_active(), Ordering::Relaxed);
-        });
-        header.append(&dnd);
-
-        let dbus_clear = dbus.clone();
-        let clear = gtk::Button::with_label("Clear All");
-        clear.add_css_class("cc-clear");
-        clear.connect_clicked(move |_| {
-            let _ = dbus_clear.send(DbusCommand::DismissAll {
-                reason: CLOSED_DISMISSED,
-            });
-        });
-        header.append(&clear);
-        root.append(&header);
-
-        // Notification list
+        // Notification list pieces (populated by rebuild_widgets).
         let scroll = gtk::ScrolledWindow::new();
         scroll.set_vexpand(true);
         scroll.set_hscrollbar_policy(gtk::PolicyType::Never);
@@ -143,33 +123,27 @@ impl ControlCenter {
         list_box.set_selection_mode(gtk::SelectionMode::None);
         list_box.add_css_class("cc-list");
         scroll.set_child(Some(&list_box));
-        root.append(&scroll);
 
-        let placeholder = gtk::Label::new(Some("No Notifications"));
-        placeholder.add_css_class("cc-empty");
+        let placeholder = gtk::Label::new(None);
         placeholder.set_vexpand(true);
         placeholder.set_valign(gtk::Align::Center);
-        root.append(&placeholder);
+        placeholder.add_css_class("cc-empty");
 
-        win.set_child(Some(&root));
-
-        // Dev shortcut: show the control center on startup for screenshots.
-        if std::env::var_os("YFITON_SHOW_CC").is_some_and(|v| v == "1") {
-            shared.control_center_visible.store(true, Ordering::Relaxed);
-            win.present();
-        }
+        let count_label = gtk::Label::new(None);
+        count_label.add_css_class("cc-count");
 
         let this = Rc::new(Self {
             win,
+            root,
             list_box,
             placeholder,
             count_label,
             store: RefCell::new(Store::default()),
             dbus,
             shared,
+            cfg: RefCell::new(cfg.clone()),
         });
 
-        // Window closed (Escape / focus loss policy later) -> update shared.
         let shared_hide = this.shared.clone();
         this.win.connect_hide(move |_| {
             shared_hide
@@ -177,13 +151,27 @@ impl ControlCenter {
                 .store(false, Ordering::Relaxed);
         });
 
-        this.rebuild();
+        // Dev shortcut: show the control center on startup for screenshots.
+        if std::env::var_os("YFITON_SHOW_CC").is_some_and(|v| v == "1") {
+            this.shared
+                .control_center_visible
+                .store(true, Ordering::Relaxed);
+            this.win.present();
+        }
+
+        this.reload_config(cfg);
         this
     }
 
-    /// Toggle CC visibility (wired to the control API in milestone 6).
-    #[allow(dead_code)]
-    pub fn toggle(&self) {
+    pub fn reload_config(self: &Rc<Self>, cfg: &Config) {
+        *self.cfg.borrow_mut() = cfg.clone();
+        self.placeholder.set_text(&cfg.text_empty);
+        self.rebuild_widgets();
+        self.rebuild_list();
+    }
+
+    /// Toggle CC visibility (wired to the control API).
+    pub fn toggle(self: &Rc<Self>) {
         if self.win.get_visible() {
             self.win.set_visible(false);
             // connect_hide updates the shared flag.
@@ -211,22 +199,218 @@ impl ControlCenter {
                     store.insert(param.clone());
                 }
                 drop(store);
-                self.rebuild();
+                self.rebuild_list();
             }
             UiEvent::Close { id } => {
                 self.store.borrow_mut().remove(*id);
-                self.rebuild();
+                self.rebuild_list();
             }
             UiEvent::CloseAll => {
                 self.store.borrow_mut().clear();
-                self.rebuild();
+                self.rebuild_list();
             }
             UiEvent::RemoveFloating { .. } => {}
+            UiEvent::CcVisibility { visible } => {
+                if *visible && !self.win.get_visible() {
+                    self.shared
+                        .control_center_visible
+                        .store(true, Ordering::Relaxed);
+                    self.win.present();
+                } else if !*visible && self.win.get_visible() {
+                    self.win.set_visible(false);
+                }
+            }
+            UiEvent::ToggleCc => self.toggle(),
+            UiEvent::ReloadConfig => {
+                let cfg = crate::config::load();
+                self.reload_config(&cfg);
+            }
+            UiEvent::CloseLatest => {
+                if let Some(p) = self.store.borrow().latest().map(|p| p.applied_id) {
+                    let _ = self.dbus.send(DbusCommand::Dismiss {
+                        id: p,
+                        reason: CLOSED_DISMISSED,
+                    });
+                }
+            }
         }
     }
 
-    /// Full rebuild of the grouped list; simple and always consistent.
-    fn rebuild(self: &Rc<Self>) {
+    /// Rebuild the widget stack according to config.widgets.
+    fn rebuild_widgets(self: &Rc<Self>) {
+        let mut child = self.root.first_child();
+        while let Some(c) = child {
+            child = c.next_sibling();
+            self.root.remove(&c);
+        }
+        let cfg = self.cfg.borrow();
+        for name in &cfg.widgets {
+            let widget = match name.as_str() {
+                "title" => Some(self.build_title(cfg.widget_config.get("title"))),
+                "dnd" => self.build_dnd(cfg.widget_config.get("dnd")),
+                "notifications" => Some(self.build_notifications()),
+                "label" => self.build_label(cfg.widget_config.get("label")),
+                "buttons-grid" => self.build_buttons(cfg.widget_config.get("buttons-grid")),
+                "menubar" => self.build_menubar(cfg.widget_config.get("menubar")),
+                "calendar" => Some(self.build_calendar()),
+                "backlight" => self.build_backlight(),
+                "inhibitors" => self.build_inhibitors(cfg.widget_config.get("inhibitors")),
+                other => {
+                    eprintln!("yfiton: unknown widget '{other}' skipped");
+                    None
+                }
+            };
+            if let Some(w) = widget {
+                self.root.append(&w);
+            }
+        }
+    }
+
+    fn build_title(self: &Rc<Self>, cfg: Option<&WidgetConfig>) -> gtk::Widget {
+        let format = match cfg {
+            Some(WidgetConfig::Title { format }) => format.clone(),
+            _ => "Notifications".to_string(),
+        };
+        let header = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+        let title = gtk::Label::new(Some(&format));
+        title.add_css_class("cc-title");
+        title.set_hexpand(true);
+        title.set_halign(gtk::Align::Start);
+        header.append(&title);
+        header.append(&self.count_label.clone());
+        header.append(&self.build_dnd_switch());
+        header.append(&self.build_clear_button());
+        header.upcast()
+    }
+
+    fn build_dnd(self: &Rc<Self>, cfg: Option<&WidgetConfig>) -> Option<gtk::Widget> {
+        let text = match cfg {
+            Some(WidgetConfig::Dnd { text }) => text.clone(),
+            _ => None,
+        };
+        let row = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+        if let Some(text) = text {
+            let label = gtk::Label::new(Some(&text));
+            label.set_hexpand(true);
+            label.set_halign(gtk::Align::Start);
+            row.append(&label);
+        }
+        row.append(&self.build_dnd_switch());
+        Some(row.upcast())
+    }
+
+    fn build_dnd_switch(self: &Rc<Self>) -> gtk::Widget {
+        let shared = self.shared.clone();
+        let dnd = gtk::Switch::new();
+        dnd.set_active(self.shared.dnd.load(Ordering::Relaxed));
+        dnd.connect_active_notify(move |sw| {
+            shared.dnd.store(sw.is_active(), Ordering::Relaxed);
+        });
+        dnd.upcast()
+    }
+
+    fn build_clear_button(self: &Rc<Self>) -> gtk::Widget {
+        let dbus = self.dbus.clone();
+        let clear = gtk::Button::with_label("Clear All");
+        clear.add_css_class("cc-clear");
+        clear.connect_clicked(move |_| {
+            let _ = dbus.send(DbusCommand::DismissAll {
+                reason: CLOSED_DISMISSED,
+            });
+        });
+        clear.upcast()
+    }
+
+    fn build_notifications(self: &Rc<Self>) -> gtk::Widget {
+        let wrap = gtk::Box::new(gtk::Orientation::Vertical, 0);
+        let scroll = self.list_box.parent().and_downcast::<gtk::ScrolledWindow>();
+        match scroll {
+            Some(s) => wrap.append(&s),
+            None => {
+                let scroll = gtk::ScrolledWindow::new();
+                scroll.set_vexpand(true);
+                scroll.set_hscrollbar_policy(gtk::PolicyType::Never);
+                scroll.set_policy(gtk::PolicyType::Automatic, gtk::PolicyType::Automatic);
+                scroll.set_child(Some(&self.list_box));
+                wrap.append(&scroll);
+            }
+        }
+        wrap.append(&self.placeholder.clone());
+        wrap.upcast()
+    }
+
+    fn build_label(self: &Rc<Self>, cfg: Option<&WidgetConfig>) -> Option<gtk::Widget> {
+        let WidgetConfig::Label {
+            text,
+            clear_all_button,
+        } = cfg?
+        else {
+            return None;
+        };
+        let row = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+        if let Some(text) = text {
+            let label = gtk::Label::new(Some(text));
+            label.set_hexpand(true);
+            label.set_halign(gtk::Align::Start);
+            row.append(&label);
+        }
+        if clear_all_button.unwrap_or(false) {
+            row.append(&self.build_clear_button());
+        }
+        Some(row.upcast())
+    }
+
+    fn build_buttons(self: &Rc<Self>, cfg: Option<&WidgetConfig>) -> Option<gtk::Widget> {
+        let WidgetConfig::ButtonsGrid { buttons } = cfg? else {
+            return None;
+        };
+        Some(buttons_grid(buttons).upcast())
+    }
+
+    fn build_menubar(self: &Rc<Self>, cfg: Option<&WidgetConfig>) -> Option<gtk::Widget> {
+        let WidgetConfig::Menubar { buttons } = cfg? else {
+            return None;
+        };
+        Some(buttons_grid(buttons).upcast())
+    }
+
+    fn build_calendar(self: &Rc<Self>) -> gtk::Widget {
+        let cal = gtk::Calendar::new();
+        cal.add_css_class("cc-calendar");
+        cal.upcast()
+    }
+
+    fn build_backlight(self: &Rc<Self>) -> Option<gtk::Widget> {
+        let (device, max, cur) = backlight_status()?;
+        let row = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+        let icon = gtk::Label::new(Some("☀"));
+        row.append(&icon);
+        let slider = gtk::Scale::with_range(gtk::Orientation::Horizontal, 0.0, max as f64, 1.0);
+        slider.set_value(cur as f64);
+        slider.set_hexpand(true);
+        slider.add_css_class("cc-backlight");
+        let dev = device.clone();
+        slider.connect_value_changed(move |s| {
+            let v = s.value() as u32;
+            let path = format!("/sys/class/backlight/{dev}/brightness");
+            let _ = std::fs::write(&path, v.to_string());
+        });
+        row.append(&slider);
+        Some(row.upcast())
+    }
+
+    fn build_inhibitors(self: &Rc<Self>, cfg: Option<&WidgetConfig>) -> Option<gtk::Widget> {
+        let WidgetConfig::Inhibitors { text } = cfg? else {
+            return None;
+        };
+        let label = gtk::Label::new(Some(text.as_deref().unwrap_or("Inhibitors")));
+        label.set_halign(gtk::Align::Start);
+        label.add_css_class("cc-inhibitors");
+        Some(label.upcast())
+    }
+
+    /// Rebuild of the grouped notification list; simple and always consistent.
+    fn rebuild_list(self: &Rc<Self>) {
         let mut row = self.list_box.first_child();
         while let Some(r) = row {
             row = r.next_sibling();
@@ -243,7 +427,7 @@ impl ControlCenter {
         });
         self.placeholder.set_visible(groups.is_empty());
 
-        for (name_id, items) in &groups {
+        for (_name_id, items) in &groups {
             if items.len() == 1 {
                 let p = items[0];
                 let dbus = self.dbus.clone();
@@ -256,7 +440,6 @@ impl ControlCenter {
                     items.len()
                 )));
                 expander.set_expanded(false);
-                let _ = name_id;
                 expander.add_css_class("cc-group");
                 let inner = gtk::ListBox::new();
                 inner.set_selection_mode(gtk::SelectionMode::None);
@@ -269,6 +452,59 @@ impl ControlCenter {
             }
         }
     }
+}
+
+/// Grid of exec buttons (buttons-grid / menubar parity).
+fn buttons_grid(buttons: &[ButtonDef]) -> gtk::Widget {
+    let grid = gtk::Grid::new();
+    grid.set_row_spacing(6);
+    grid.set_column_spacing(6);
+    grid.add_css_class("cc-buttons");
+    for (i, b) in buttons.iter().enumerate() {
+        let btn = gtk::Button::with_label(&b.label);
+        btn.add_css_class("cc-button");
+        let cmd = b.command.clone();
+        btn.connect_clicked(move |_| spawn_sh(&cmd));
+        let cmd_alt = b.command_alt.clone();
+        let gesture = gtk::GestureClick::new();
+        gesture.set_button(3); // right click
+        gesture.connect_released(move |_, _, _, _| {
+            if let Some(cmd) = &cmd_alt {
+                spawn_sh(cmd);
+            }
+        });
+        btn.add_controller(gesture);
+        grid.attach(&btn, (i % 4) as i32, (i / 4) as i32, 1, 1);
+    }
+    grid.upcast()
+}
+
+fn spawn_sh(command: &str) {
+    let cmd = command.to_string();
+    std::thread::spawn(move || {
+        let _ = std::process::Command::new("sh")
+            .arg("-c")
+            .arg(&cmd)
+            .status();
+    });
+}
+
+/// Read the first available backlight device: (name, max, current).
+fn backlight_status() -> Option<(String, u32, u32)> {
+    let dir = std::fs::read_dir("/sys/class/backlight").ok()?;
+    let entry = dir.flatten().next()?;
+    let name = entry.file_name().to_string_lossy().to_string();
+    let max: u32 = std::fs::read_to_string(format!("/sys/class/backlight/{name}/max_brightness"))
+        .ok()?
+        .trim()
+        .parse()
+        .ok()?;
+    let cur: u32 = std::fs::read_to_string(format!("/sys/class/backlight/{name}/brightness"))
+        .ok()?
+        .trim()
+        .parse()
+        .ok()?;
+    Some((name, max, cur))
 }
 
 /// One compact history row: title, summary, time, close button.
@@ -325,3 +561,8 @@ fn history_row(p: &NotifyParams, dbus: &mpsc::Sender<DbusCommand>, id: u32) -> g
 
     row.upcast()
 }
+
+/// Re-export for the scripting module's notify hook (unused yet by it,
+/// kept to avoid an import cycle).
+#[allow(unused_imports)]
+use scripts as _scripts_mod;

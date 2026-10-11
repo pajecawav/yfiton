@@ -1,4 +1,5 @@
 use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
 use std::path::PathBuf;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -10,8 +11,98 @@ pub enum ImageVisibility {
     Never,
 }
 
-/// Config model. Defaults mirror swaync's ConfigModel one-to-one;
-/// the JSON schema is being redesigned (see README) but stays JSON.
+/// One button of a buttons-grid / menubar widget.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ButtonDef {
+    pub label: String,
+    /// Command line executed through `sh -c`.
+    pub command: String,
+    /// Executed on right click (optional).
+    #[serde(default)]
+    pub command_alt: Option<String>,
+}
+
+/// Per-widget configuration, keyed by widget name in `widget-config`.
+/// Mirrors the swaync widget options that yfiton implements.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "kebab-case", deny_unknown_fields)]
+pub enum WidgetConfig {
+    Title {
+        #[serde(default = "default_title_format")]
+        format: String,
+    },
+    Dnd {
+        #[serde(default)]
+        text: Option<String>,
+    },
+    Label {
+        #[serde(default)]
+        text: Option<String>,
+        #[serde(default)]
+        clear_all_button: Option<bool>,
+    },
+    ButtonsGrid {
+        #[serde(default)]
+        buttons: Vec<ButtonDef>,
+    },
+    Menubar {
+        #[serde(default)]
+        buttons: Vec<ButtonDef>,
+    },
+    Calendar {
+        /// Placeholder; the calendar widget has no options yet.
+        #[serde(default)]
+        placeholder: Option<String>,
+    },
+    Inhibitors {
+        #[serde(default)]
+        text: Option<String>,
+    },
+    Backlight {
+        /// Placeholder; uses /sys/class/backlight auto-detection.
+        #[serde(default)]
+        device: Option<String>,
+    },
+}
+
+fn default_title_format() -> String {
+    "Notifications".to_string()
+}
+
+/// Scripting: a command run on receiving/acting on a matching notification.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Script {
+    /// Command line executed through `sh -c`.
+    pub exec: String,
+    #[serde(default)]
+    pub run_on: ScriptRunOn,
+    // Matchers; empty matches everything.
+    #[serde(default)]
+    pub app_name: Option<String>,
+    #[serde(default)]
+    pub summary: Option<String>,
+    #[serde(default)]
+    pub body: Option<String>,
+    #[serde(default)]
+    pub urgency: Option<u8>,
+    #[serde(default)]
+    pub category: Option<String>,
+    #[serde(default)]
+    pub desktop_entry: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ScriptRunOn {
+    #[default]
+    Receive,
+    Action,
+}
+
+/// Config model. Defaults mirror swaync's ConfigModel; schema redesigned:
+/// widgets are a named list with typed per-widget configuration.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Config {
@@ -28,6 +119,14 @@ pub struct Config {
     pub image_visibility: ImageVisibility,
     /// Control center width, px
     pub control_center_width: i32,
+    /// Text shown when there are no notifications (swaync: text-empty)
+    pub text_empty: String,
+    /// Ordered widget names rendered in the control center.
+    pub widgets: Vec<String>,
+    /// Typed per-widget options keyed by widget name.
+    pub widget_config: HashMap<String, WidgetConfig>,
+    /// Notification scripts (SWAYNC_* env compatible).
+    pub scripts: Vec<Script>,
 }
 
 impl Default for Config {
@@ -40,6 +139,14 @@ impl Default for Config {
             notification_icon_size: 64,
             image_visibility: ImageVisibility::WhenAvailable,
             control_center_width: 426,
+            text_empty: "No Notifications".to_string(),
+            widgets: vec![
+                "title".to_string(),
+                "dnd".to_string(),
+                "notifications".to_string(),
+            ],
+            widget_config: HashMap::new(),
+            scripts: Vec::new(),
         }
     }
 }
@@ -67,4 +174,16 @@ pub fn load() -> Config {
         },
         Err(_) => Config::default(),
     }
+}
+
+// Global config snapshot: read from click handlers and script hooks that
+// live below the widget layer; updated on startup and reload.
+static GLOBAL: std::sync::RwLock<Option<Config>> = std::sync::RwLock::new(None);
+
+pub fn current() -> Config {
+    GLOBAL.read().unwrap().clone().unwrap_or_default()
+}
+
+pub fn set_current(cfg: &Config) {
+    *GLOBAL.write().unwrap() = Some(cfg.clone());
 }

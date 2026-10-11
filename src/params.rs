@@ -95,6 +95,9 @@ pub struct NotifyParams {
     // swaync custom hints
     pub swaync_no_script: bool,
     pub swaync_bypass_dnd: bool,
+    /// Raw string hints for the scripting environment (SWAYNC_HINT_*),
+    /// image/icon data excluded like swaync does.
+    pub hints_raw: Vec<(String, String)>,
 
     // Resolved
     pub desktop_entry_info: Option<DesktopEntry>,
@@ -147,12 +150,18 @@ impl NotifyParams {
             value: None,
             swaync_no_script: false,
             swaync_bypass_dnd: false,
+            hints_raw: Vec::new(),
             desktop_entry_info: None,
             name_id: String::new(),
             display_name: String::new(),
         };
 
         p.parse_hints(hints);
+        p.hints_raw = hints
+            .iter()
+            .filter(|(k, _)| !k.contains("image") && !k.contains("icon"))
+            .map(|(k, v)| (k.clone(), hint_value_to_string(v)))
+            .collect();
         p.parse_actions(actions);
         p.resolve_desktop_entry();
 
@@ -173,6 +182,11 @@ impl NotifyParams {
         };
 
         p
+    }
+
+    /// Raw hints for the scripting environment.
+    pub fn hints_for_scripts(&self) -> &[(String, String)] {
+        &self.hints_raw
     }
 
     /// Transient / ignore-CC semantics from swaync:
@@ -299,6 +313,22 @@ impl NotifyParams {
                 break;
             }
         }
+    }
+}
+
+fn hint_value_to_string(value: &Value<'_>) -> String {
+    match value {
+        Value::U8(v) => v.to_string(),
+        Value::Bool(v) => v.to_string(),
+        Value::I16(v) => v.to_string(),
+        Value::U16(v) => v.to_string(),
+        Value::I32(v) => v.to_string(),
+        Value::U32(v) => v.to_string(),
+        Value::I64(v) => v.to_string(),
+        Value::U64(v) => v.to_string(),
+        Value::F64(v) => v.to_string(),
+        Value::Str(v) => v.to_string(),
+        _ => "data".to_string(),
     }
 }
 

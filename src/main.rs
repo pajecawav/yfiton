@@ -8,6 +8,7 @@ mod desktop;
 mod icons;
 mod notification_window;
 mod params;
+mod scripts;
 mod xdg_activation;
 
 fn main() {

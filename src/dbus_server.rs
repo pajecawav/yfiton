@@ -24,10 +24,18 @@ pub const CLOSED_UNDEFINED: u32 = 4;
 #[derive(Default)]
 pub struct SharedState {
     pub dnd: AtomicBool,
-    pub inhibited: AtomicBool,
     pub control_center_visible: AtomicBool,
+    /// Named inhibitors (swaync inhibitors parity); DnD policy treats a
+    /// non-empty set as inhibited.
+    pub inhibitors: Mutex<HashSet<String>>,
     /// Live notification ids (swaync: notification_ids).
     pub notification_ids: Mutex<HashSet<u32>>,
+}
+
+impl SharedState {
+    pub fn is_inhibited(&self) -> bool {
+        !self.inhibitors.lock().unwrap().is_empty()
+    }
 }
 
 /// Events the D-Bus server pushes to the GTK main loop.
@@ -48,6 +56,14 @@ pub enum UiEvent {
     Close { id: u32 },
     /// Fully dismiss everything (control center "Clear All" / client).
     CloseAll,
+    /// Toggle control center visibility (control API).
+    ToggleCc,
+    /// Show/hide control center (control API).
+    CcVisibility { visible: bool },
+    /// Reload config + CSS (control API).
+    ReloadConfig,
+    /// Close the most recent notification (control API).
+    CloseLatest,
 }
 
 /// Commands the GTK main loop pushes to the D-Bus thread.
@@ -168,10 +184,7 @@ impl Notifications {
             show_floating = false;
         }
         let bypass_dnd = param.bypass_dnd();
-        if !bypass_dnd
-            && (self.shared.dnd.load(Ordering::Relaxed)
-                || self.shared.inhibited.load(Ordering::Relaxed))
-        {
+        if !bypass_dnd && (self.shared.dnd.load(Ordering::Relaxed) || self.shared.is_inhibited()) {
             show_floating = false;
         }
 
@@ -243,6 +256,84 @@ impl Notifications {
     }
 }
 
+struct Control {
+    ui: async_channel::Sender<UiEvent>,
+    cmd: std::sync::mpsc::Sender<DbusCommand>,
+    shared: Arc<SharedState>,
+}
+
+#[interface(name = "io.github.pajecawav.yfiton.cc")]
+impl Control {
+    /// Toggle the control center's visibility.
+    fn toggle_control_center(&self) {
+        let _ = self.ui.send_blocking(UiEvent::ToggleCc);
+    }
+
+    /// Set the control center's visibility; returns the new value.
+    fn control_center_visibility(&self, visible: bool) -> bool {
+        let _ = self.ui.send_blocking(UiEvent::CcVisibility { visible });
+        visible
+    }
+
+    /// Toggle Do Not Disturb; returns the new state.
+    fn toggle_dnd(&self) -> bool {
+        let next = !self.shared.dnd.load(Ordering::Relaxed);
+        self.shared.dnd.store(next, Ordering::Relaxed);
+        next
+    }
+
+    /// Set Do Not Disturb; returns the new state.
+    fn set_dnd(&self, state: bool) -> bool {
+        self.shared.dnd.store(state, Ordering::Relaxed);
+        state
+    }
+
+    fn is_dnd(&self) -> bool {
+        self.shared.dnd.load(Ordering::Relaxed)
+    }
+
+    fn reload_config(&self) {
+        let _ = self.ui.send_blocking(UiEvent::ReloadConfig);
+    }
+
+    /// CSS is reloaded together with the config.
+    fn reload_css(&self) {
+        let _ = self.ui.send_blocking(UiEvent::ReloadConfig);
+    }
+
+    fn close_all(&self) {
+        let _ = self.cmd.send(DbusCommand::DismissAll {
+            reason: CLOSED_DISMISSED,
+        });
+    }
+
+    fn close_latest(&self) {
+        let _ = self.ui.send_blocking(UiEvent::CloseLatest);
+    }
+
+    fn number_notifications(&self) -> u32 {
+        self.shared.notification_ids.lock().unwrap().len() as u32
+    }
+
+    fn get_inhibitors(&self) -> Vec<String> {
+        self.shared
+            .inhibitors
+            .lock()
+            .unwrap()
+            .iter()
+            .cloned()
+            .collect()
+    }
+
+    fn add_inhibitor(&self, name: String) -> bool {
+        self.shared.inhibitors.lock().unwrap().insert(name)
+    }
+
+    fn remove_inhibitor(&self, name: String) -> bool {
+        self.shared.inhibitors.lock().unwrap().remove(&name)
+    }
+}
+
 /// Spawn the D-Bus thread. Returns the channel used to request signal
 /// emission from the UI side. Terminates the process if the well-known
 /// name can't be acquired (another notification daemon is running).
@@ -258,6 +349,7 @@ pub fn spawn(
         .name("yfiton-dbus".into())
         .spawn(move || {
             let result = (|| -> zbus::Result<()> {
+                let cmd_control = cmd.clone();
                 let iface = Notifications {
                     ui,
                     cmd,
@@ -268,6 +360,14 @@ pub fn spawn(
                 let conn = Builder::session()?
                     .name("org.freedesktop.Notifications")?
                     .serve_at("/org/freedesktop/Notifications", iface)?
+                    .serve_at(
+                        "/io/github/pajecawav/yfiton/cc",
+                        Control {
+                            ui: ui_loop.clone(),
+                            cmd: cmd_control,
+                            shared: shared_loop.clone(),
+                        },
+                    )?
                     .build()?;
 
                 for cmd in cmd_rx {

@@ -27,6 +27,7 @@ pub fn run() {
         }
 
         let cfg = config::load();
+        config::set_current(&cfg);
         let shared = Arc::new(SharedState::default());
         let (ui_tx, ui_rx) = async_channel::unbounded::<UiEvent>();
         let cmd_tx = dbus_server::spawn(ui_tx.clone(), shared.clone());
@@ -43,6 +44,15 @@ pub fn run() {
 
         glib::MainContext::default().spawn_local(async move {
             while let Ok(ev) = ui_rx.recv().await {
+                if let UiEvent::Notify { param, .. } = &ev {
+                    // RECEIVE scripts (swaync parity); the thread spawns
+                    // itself, no UI blocking.
+                    crate::scripts::run_scripts(
+                        &config::current().scripts,
+                        param,
+                        crate::config::ScriptRunOn::Receive,
+                    );
+                }
                 noti.handle_event(&ev);
                 cc.handle_event(&ev);
             }

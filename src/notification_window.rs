@@ -14,10 +14,11 @@ use gtk4::pango;
 use gtk4::prelude::*;
 use gtk4_layer_shell::{Edge, KeyboardMode, Layer, LayerShell};
 
-use crate::config::Config;
+use crate::config::{self, Config};
 use crate::dbus_server::{CLOSED_DISMISSED, CLOSED_EXPIRED, DbusCommand, UiEvent};
 use crate::icons;
 use crate::params::{NotifyParams, Urgency};
+use crate::scripts;
 use crate::xdg_activation::XdgActivation;
 
 struct Card {
@@ -86,6 +87,10 @@ impl NotiArea {
             }
             UiEvent::RemoveFloating { id } => self.remove_card(*id),
             UiEvent::Close { id } => self.remove_card(*id),
+            UiEvent::CcVisibility { .. }
+            | UiEvent::ToggleCc
+            | UiEvent::ReloadConfig
+            | UiEvent::CloseLatest => {}
             UiEvent::CloseAll => {
                 let ids: Vec<u32> = self.cards.borrow().keys().copied().collect();
                 for id in ids {
@@ -195,10 +200,17 @@ pub(crate) fn markup_or_plain(s: &str) -> glib::GString {
 fn invoke_action(
     dbus: &mpsc::Sender<DbusCommand>,
     activation: Option<&Rc<XdgActivation>>,
-    id: u32,
+    param: &NotifyParams,
     action_key: String,
-    resident: bool,
 ) {
+    // Matching ACTION scripts first (swaync parity).
+    scripts::run_scripts(
+        &config::current().scripts,
+        param,
+        crate::config::ScriptRunOn::Action,
+    );
+    let id = param.applied_id;
+    let resident = param.resident;
     if let Some(activation) = activation
         && let Some(token) = activation.request_token()
     {
@@ -321,13 +333,12 @@ fn build_card(
         for action in &param.actions {
             let btn = gtk::Button::with_label(&action.text);
             btn.add_css_class("noti-action");
-            let id = param.applied_id;
             let key = action.identifier.clone();
-            let resident = param.resident;
             let dbus_tx = dbus.clone();
             let act = activation.cloned();
+            let param_clone = param.clone();
             btn.connect_clicked(move |_| {
-                invoke_action(&dbus_tx, act.as_ref(), id, key.clone(), resident);
+                invoke_action(&dbus_tx, act.as_ref(), &param_clone, key.clone());
             });
             actions.append(&btn);
         }
@@ -337,12 +348,11 @@ fn build_card(
     // Default action on card click
     if param.default_action.is_some() {
         let click = gtk::GestureClick::new();
-        let id = param.applied_id;
-        let resident = param.resident;
         let dbus_tx = dbus.clone();
         let act = activation.cloned();
+        let param_clone = param.clone();
         click.connect_released(move |_, _, _, _| {
-            invoke_action(&dbus_tx, act.as_ref(), id, "default".to_string(), resident);
+            invoke_action(&dbus_tx, act.as_ref(), &param_clone, "default".to_string());
         });
         card.add_controller(click);
     }
