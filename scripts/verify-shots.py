@@ -60,6 +60,23 @@ def main(path, kind):
         assert stray < 50, f"left half is dirty: {stray} stray pixels"
         print("OK: two popup cards top-right, left half clean")
 
+    elif kind == "spec":
+        # Four cards: critical, low, synchronous volume (replaced, 85%),
+        # and the mail card with action buttons. The transient one has
+        # auto-closed by screenshot time.
+        blocks = card_rows(img, w - w // 4, w - 10)
+        print(f"card blocks found: {len(blocks)} (heights: {[len(b) for b in blocks]})")
+        assert len(blocks) == 4, f"expected 4 cards, got {len(blocks)}"
+        px = img.load()
+        stray = sum(
+            1
+            for y in range(0, h // 3)
+            for x in range(0, w // 2)
+            if not close(px[x, y][:3], BG)
+        )
+        assert stray < 50, f"left half is dirty: {stray} stray pixels"
+        print("OK: four spec cards top-right, transient auto-closed")
+
     elif kind == "cc":
         # Panel on the right edge: a tall solid block, wider than a popup.
         blocks = card_rows(img, w - w // 4, w - 10)

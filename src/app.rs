@@ -1,4 +1,4 @@
-use std::sync::OnceLock;
+use std::sync::{Arc, OnceLock};
 
 use gtk4 as gtk;
 use gtk4::glib;
@@ -6,7 +6,7 @@ use gtk4::prelude::*;
 
 use crate::config;
 use crate::control_center::ControlCenter;
-use crate::dbus_server::{self, UiEvent};
+use crate::dbus_server::{self, SharedState, UiEvent};
 use crate::notification_window::NotiArea;
 
 pub fn run() {
@@ -27,26 +27,18 @@ pub fn run() {
         }
 
         let cfg = config::load();
+        let shared = Arc::new(SharedState::default());
         let (ui_tx, ui_rx) = async_channel::unbounded::<UiEvent>();
-        let cmd_tx = dbus_server::spawn(ui_tx);
+        let cmd_tx = dbus_server::spawn(ui_tx.clone(), shared.clone());
 
         // Windows keep the GtkApplication alive (linked via set_application).
-        let gtk_app = app.upcast_ref::<gtk4::Application>();
+        let gtk_app = app.upcast_ref::<gtk::Application>();
         let noti = NotiArea::new(cmd_tx.clone(), &cfg, gtk_app);
         let _cc = ControlCenter::new(&cfg, gtk_app);
 
         glib::MainContext::default().spawn_local(async move {
             while let Ok(ev) = ui_rx.recv().await {
-                match ev {
-                    UiEvent::Notify {
-                        id,
-                        app_name,
-                        summary,
-                        body,
-                        expire_timeout,
-                    } => noti.show_notification(id, &app_name, &summary, &body, expire_timeout),
-                    UiEvent::Close { id } => noti.close(id),
-                }
+                noti.handle_event(ev);
             }
         });
     });

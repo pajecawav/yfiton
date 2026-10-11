@@ -114,6 +114,32 @@ busctl --user call org.freedesktop.Notifications /org/freedesktop/Notifications 
 sleep 0.7
 grim "\$T/shot1-popups.png" || echo "FAIL: grim shot1" >> "\$T/dbus.log"
 
+# --- Milestone 2: spec scenarios ---
+# Close the leftovers (ids 1 and 3).
+busctl --user call org.freedesktop.Notifications /org/freedesktop/Notifications \
+  org.freedesktop.Notifications CloseNotification u 1 >> "\$T/dbus.log" 2>&1 || true
+busctl --user call org.freedesktop.Notifications /org/freedesktop/Notifications \
+  org.freedesktop.Notifications CloseNotification u 3 >> "\$T/dbus.log" 2>&1 || true
+sleep 0.5
+
+notify-send -t 60000 -u critical -a 'Kernel' 'CRITICAL' 'Low disk space'
+notify-send -t 60000 -u low -a 'Cron' 'Backup' 'Backup finished successfully'
+# synchronous pair: second replaces the first (same id, no replaces_id used)
+notify-send -t 60000 -a 'Player' 'Volume' '42%' \
+  -h string:x-canonical-private-synchronous:vol -h int:value:42
+sleep 0.4
+notify-send -t 60000 -a 'Player' 'Volume' '85%' \
+  -h string:x-canonical-private-synchronous:vol -h int:value:85
+# actions card (buttons rendered; no synthetic clicks in the rig yet)
+notify-send -t 60000 -a 'Mail' 'New mail' 'From Bob: send the report' \
+  -A 'reply=Reply' -A 'archive=Archive' &
+NS_PID=\$!
+# transient with a short expire: must auto-close and emit NotificationClosed(id, 1)
+notify-send -t 800 -e -a 'Tmp' 'Transient' 'Will vanish on its own'
+sleep 2.0
+grim "\$T/shot3-spec.png" || echo "FAIL: grim shot3" >> "\$T/dbus.log"
+kill \$NS_PID 2>/dev/null || true
+
 kill \$YF_PID 2>/dev/null || true
 sleep 0.5
 
@@ -127,6 +153,13 @@ grim "\$T/shot2-control-center.png" || echo "FAIL: grim shot2" >> "\$T/dbus.log"
 
 kill \$YF_PID \$SWAY_PID \$MON_PID 2>/dev/null || true
 sleep 0.3
+
+# Any panic in the daemon is an automatic rig failure.
+if grep -q "panicked" "\$T/yfiton.log"; then
+  echo "FAIL: yfiton panicked:"
+  grep -A4 "panicked" "\$T/yfiton.log"
+  exit 1
+fi
 exit 0
 EOF
 

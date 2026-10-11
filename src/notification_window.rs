@@ -1,3 +1,7 @@
+//! The floating (popup) notification window and cards.
+//! Card behavior ports swaync's notification.vala: urgency timeouts,
+//! actions, inline reply, progress value and dismissal semantics.
+
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
@@ -6,17 +10,18 @@ use std::time::Duration;
 
 use gtk4 as gtk;
 use gtk4::glib;
+use gtk4::pango;
 use gtk4::prelude::*;
 use gtk4_layer_shell::{Edge, KeyboardMode, Layer, LayerShell};
 
 use crate::config::Config;
-use crate::dbus_server::{CLOSED_EXPIRED, DbusCommand};
+use crate::dbus_server::{CLOSED_DISMISSED, CLOSED_EXPIRED, DbusCommand, UiEvent};
+use crate::icons;
+use crate::params::{NotifyParams, Urgency};
 
 struct Card {
     root: gtk::Widget,
     timer: Option<glib::SourceId>,
-    /// Guards against a double NotificationClosed when a timeout races a close.
-    closed: bool,
 }
 
 pub struct NotiArea {
@@ -24,15 +29,11 @@ pub struct NotiArea {
     list: gtk::Box,
     cards: RefCell<HashMap<u32, Card>>,
     dbus: mpsc::Sender<DbusCommand>,
-    default_timeout: u32,
+    cfg: Config,
 }
 
 impl NotiArea {
-    pub fn new(
-        dbus: mpsc::Sender<DbusCommand>,
-        config: &Config,
-        app: &gtk::Application,
-    ) -> Rc<Self> {
+    pub fn new(dbus: mpsc::Sender<DbusCommand>, cfg: &Config, app: &gtk::Application) -> Rc<Self> {
         let win = gtk::Window::new();
         win.add_css_class("notification-window");
         win.set_application(Some(app));
@@ -48,6 +49,7 @@ impl NotiArea {
         let list = gtk::Box::new(gtk::Orientation::Vertical, 0);
         list.set_valign(gtk::Align::Start);
         list.set_halign(gtk::Align::End);
+        list.set_size_request(cfg.notification_window_width, -1);
         win.set_child(Some(&list));
 
         Rc::new(Self {
@@ -55,95 +57,282 @@ impl NotiArea {
             list,
             cards: RefCell::new(HashMap::new()),
             dbus,
-            default_timeout: config.timeout,
+            cfg: cfg.clone(),
         })
     }
-    pub fn show_notification(
-        self: &Rc<Self>,
-        id: u32,
-        app_name: &str,
-        summary: &str,
-        body: &str,
-        expire_timeout: i32,
-    ) {
-        let card = gtk::Box::new(gtk::Orientation::Vertical, 6);
-        card.add_css_class("notification-card");
-        card.set_size_request(360, -1);
 
-        if !app_name.is_empty() {
-            let app = gtk::Label::new(Some(app_name));
-            app.add_css_class("noti-app-name");
-            app.set_xalign(0.0);
-            card.append(&app);
+    pub fn handle_event(self: &Rc<Self>, ev: UiEvent) {
+        match ev {
+            UiEvent::AddFloating { param } => self.show(param, None),
+            UiEvent::ReplaceFloating { old_id, param } => {
+                self.remove_card(old_id);
+                self.show(param, None);
+            }
+            UiEvent::RemoveFloating { id } => self.remove_card(id),
+            UiEvent::Close { id } => self.remove_card(id),
         }
-        let summary_lbl = gtk::Label::new(Some(summary));
-        summary_lbl.add_css_class("noti-summary");
-        summary_lbl.set_xalign(0.0);
-        summary_lbl.set_wrap(true);
-        card.append(&summary_lbl);
-        if !body.is_empty() {
-            let body_lbl = gtk::Label::new(Some(body));
-            body_lbl.add_css_class("noti-body");
-            body_lbl.set_xalign(0.0);
-            body_lbl.set_wrap(true);
-            card.append(&body_lbl);
-        }
+    }
+
+    fn show(self: &Rc<Self>, param: NotifyParams, _position: Option<u32>) {
+        let id = param.applied_id;
+        let card = build_card(&param, &self.dbus, &self.cfg);
 
         self.list.append(&card);
         self.win.set_visible(true);
 
-        let timeout_ms: Option<u32> = match expire_timeout {
-            t if t < 0 => None,
-            0 => Some(self.default_timeout),
-            t => Some(t as u32),
-        };
+        // swaync timeout semantics (notification.vala::add_notification_timeout)
+        let ms = effective_timeout_ms(&param, &self.cfg).unwrap_or(0);
 
-        let timer = timeout_ms.map(|ms| {
-            let this = Rc::downgrade(self);
+        let timer = (ms > 0).then(|| {
+            let area = Rc::downgrade(self);
+            let dbus = self.dbus.clone();
+            let ignore_cc = param.ignore_cc();
             glib::timeout_add_local_once(Duration::from_millis(ms.into()), move || {
-                if let Some(this) = this.upgrade() {
-                    this.expire(id);
+                let Some(area) = area.upgrade() else { return };
+                // The once-source has fired and is destroyed; forget its id
+                // before any removal path can call SourceId::remove on it.
+                if let Some(card) = area.cards.borrow_mut().get_mut(&id) {
+                    card.timer = None;
+                }
+                if ignore_cc {
+                    // transient: fully closed, EXPIRED signal. The UI removal
+                    // happens when the Close event comes back from D-Bus.
+                    let _ = dbus.send(DbusCommand::Dismiss {
+                        id,
+                        reason: CLOSED_EXPIRED,
+                    });
+                } else {
+                    // stays alive in the CC store; only hide the popup
+                    area.remove_card(id);
                 }
             })
         });
 
-        self.cards.borrow_mut().insert(
-            id,
-            Card {
-                root: card.upcast(),
-                timer,
-                closed: false,
-            },
-        );
+        self.cards
+            .borrow_mut()
+            .insert(id, Card { root: card, timer });
     }
 
-    /// Remove a card. Timers are cancelled here, which also makes this safe
-    /// for the replacement path (Close racing a pending timeout).
-    pub fn close(self: &Rc<Self>, id: u32) {
-        if let Some(mut card) = self.cards.borrow_mut().remove(&id) {
-            if let Some(timer) = card.timer.take() {
+    /// Remove a card and cancel its timer (no signal emitted).
+    fn remove_card(self: &Rc<Self>, id: u32) {
+        // Take the card out in its own statement: an if-let scrutinee would
+        // keep the RefCell mutably borrowed through the whole block.
+        let removed = self.cards.borrow_mut().remove(&id);
+        if let Some(card) = removed {
+            if let Some(timer) = card.timer {
                 timer.remove();
             }
             self.list.remove(&card.root);
             if self.cards.borrow().is_empty() {
                 self.win.set_visible(false);
             }
-            card.closed = true;
         }
     }
+}
 
-    /// Timer fired: remove the card and report the "expired" reason.
-    fn expire(self: &Rc<Self>, id: u32) {
-        if let Some(card) = self.cards.borrow_mut().remove(&id) {
-            debug_assert!(card.timer.is_some());
-            self.list.remove(&card.root);
-            if self.cards.borrow().is_empty() {
-                self.win.set_visible(false);
+/// swaync notification.vala::add_notification_timeout:
+/// LOW -> timeout-low, NORMAL -> timeout, CRITICAL -> timeout-critical
+/// (0 = never); a positive expire_timeout from the caller wins.
+fn effective_timeout_ms(param: &NotifyParams, cfg: &Config) -> Option<u32> {
+    let secs = match param.urgency {
+        Urgency::Low => cfg.timeout_low,
+        Urgency::Normal => cfg.timeout,
+        Urgency::Critical => {
+            if cfg.timeout_critical == 0 {
+                return None;
             }
-            let _ = self.dbus.send(DbusCommand::EmitClosed {
-                id,
-                reason: CLOSED_EXPIRED,
-            });
+            cfg.timeout_critical
         }
+    };
+    let ms = if param.expire_timeout > 0 {
+        param.expire_timeout as u32
+    } else {
+        secs.max(0) as u32 * 1000
+    };
+    if ms == 0 { None } else { Some(ms) }
+}
+
+/// Use Pango markup when it parses; fall back to the raw string.
+fn markup_or_plain(s: &str) -> glib::GString {
+    if pango::parse_markup(s, '\0').is_ok() {
+        glib::GString::from(s)
+    } else {
+        glib::markup_escape_text(s)
+    }
+}
+
+fn build_card(param: &NotifyParams, dbus: &mpsc::Sender<DbusCommand>, cfg: &Config) -> gtk::Widget {
+    let card = gtk::Box::new(gtk::Orientation::Vertical, 6);
+    card.add_css_class("notification-card");
+    card.add_css_class(param.urgency.css_class());
+    card.set_size_request(cfg.notification_window_width - 20, -1);
+
+    // Header row: icon + titles
+    let header = gtk::Box::new(gtk::Orientation::Horizontal, 10);
+    let icon = gtk::Image::new();
+    icon.add_css_class("noti-icon");
+    icon.set_pixel_size(cfg.notification_icon_size);
+    icons::set_notification_image(&icon, param, cfg.image_visibility);
+    if icon.storage_type() != gtk::ImageType::Empty {
+        icon.set_pixel_size(cfg.notification_icon_size);
+        header.append(&icon);
+    }
+
+    let titles = gtk::Box::new(gtk::Orientation::Vertical, 2);
+    titles.set_valign(gtk::Align::Center);
+    let app = gtk::Label::new(Some(&param.display_name));
+    app.add_css_class("noti-app-name");
+    app.set_xalign(0.0);
+    app.set_ellipsize(pango::EllipsizeMode::End);
+    titles.append(&app);
+
+    let summary = gtk::Label::new(None);
+    summary.add_css_class("noti-summary");
+    summary.set_xalign(0.0);
+    summary.set_wrap(true);
+    summary.set_markup(&markup_or_plain(&param.summary));
+    titles.append(&summary);
+
+    if !param.body.is_empty() {
+        let body = gtk::Label::new(None);
+        body.add_css_class("noti-body");
+        body.set_xalign(0.0);
+        body.set_wrap(true);
+        body.set_markup(&markup_or_plain(&param.body));
+        titles.append(&body);
+    }
+    header.append(&titles);
+    card.append(&header);
+
+    // Progress value (synchronous notifications like volume)
+    if let Some(value) = param.value {
+        let progress = gtk::ProgressBar::new();
+        progress.set_fraction(f64::from(value) / 100.0);
+        progress.add_css_class("noti-progress");
+        card.append(&progress);
+    }
+
+    // Inline reply entry
+    if let Some(reply) = param.inline_reply.as_ref() {
+        let row = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+        let entry = gtk::Entry::new();
+        entry.set_placeholder_text(param.inline_reply_placeholder.as_deref());
+        entry.set_hexpand(true);
+        let send = gtk::Button::with_label(&reply.text);
+        let id = param.applied_id;
+        let dbus_tx = dbus.clone();
+        let entry_clone = entry.clone();
+        send.connect_clicked(move |_| {
+            let text = entry_clone.text().to_string();
+            if text.is_empty() {
+                return;
+            }
+            let _ = dbus_tx.send(DbusCommand::EmitNotificationReplied { id, text });
+            let _ = dbus_tx.send(DbusCommand::Dismiss {
+                id,
+                reason: CLOSED_DISMISSED,
+            });
+        });
+        row.append(&entry);
+        row.append(&send);
+        card.append(&row);
+    }
+
+    // Action buttons
+    if !param.actions.is_empty() {
+        let actions = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+        actions.set_homogeneous(true);
+        for action in &param.actions {
+            let btn = gtk::Button::with_label(&action.text);
+            btn.add_css_class("noti-action");
+            let id = param.applied_id;
+            let key = action.identifier.clone();
+            let resident = param.resident;
+            let dbus_tx = dbus.clone();
+            btn.connect_clicked(move |_| {
+                let _ = dbus_tx.send(DbusCommand::EmitActionInvoked {
+                    id,
+                    action_key: key.clone(),
+                });
+                if !resident {
+                    let _ = dbus_tx.send(DbusCommand::Dismiss {
+                        id,
+                        reason: CLOSED_DISMISSED,
+                    });
+                }
+            });
+            actions.append(&btn);
+        }
+        card.append(&actions);
+    }
+
+    // Default action on card click
+    if param.default_action.is_some() {
+        let click = gtk::GestureClick::new();
+        let id = param.applied_id;
+        let resident = param.resident;
+        let dbus_tx = dbus.clone();
+        click.connect_released(move |_, _, _, _| {
+            let _ = dbus_tx.send(DbusCommand::EmitActionInvoked {
+                id,
+                action_key: "default".to_string(),
+            });
+            if !resident {
+                let _ = dbus_tx.send(DbusCommand::Dismiss {
+                    id,
+                    reason: CLOSED_DISMISSED,
+                });
+            }
+        });
+        card.add_controller(click);
+    }
+
+    card.upcast()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::params::Urgency;
+
+    fn cfg() -> Config {
+        Config::default() // timeout=10, low=5, critical=0
+    }
+
+    fn param(urgency: Urgency, expire: i32) -> NotifyParams {
+        let mut p = NotifyParams::parse(1, "a", 0, "", "s", "b", &[], &Default::default(), expire);
+        p.urgency = urgency;
+        p
+    }
+
+    #[test]
+    fn timeouts_by_urgency() {
+        assert_eq!(
+            effective_timeout_ms(&param(Urgency::Low, 0), &cfg()),
+            Some(5_000)
+        );
+        assert_eq!(
+            effective_timeout_ms(&param(Urgency::Normal, 0), &cfg()),
+            Some(10_000)
+        );
+        // critical with timeout_critical=0 never expires
+        assert_eq!(
+            effective_timeout_ms(&param(Urgency::Critical, 0), &cfg()),
+            None
+        );
+    }
+
+    #[test]
+    fn expire_timeout_overrides() {
+        assert_eq!(
+            effective_timeout_ms(&param(Urgency::Normal, 2500), &cfg()),
+            Some(2500)
+        );
+        // swaync: only positive expire_timeout wins; 0 and -1 fall back to
+        // the server-side per-urgency timeout.
+        assert_eq!(
+            effective_timeout_ms(&param(Urgency::Low, -1), &cfg()),
+            Some(5_000)
+        );
     }
 }

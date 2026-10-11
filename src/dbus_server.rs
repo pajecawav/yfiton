@@ -1,42 +1,90 @@
-use std::collections::HashMap;
-use std::sync::atomic::{AtomicU32, Ordering};
-use std::sync::mpsc;
+//! org.freedesktop.Notifications server, a faithful port of swaync's
+//! NotiDaemon: id management, synchronous replacement, DnD policy and
+//! signal emission all mirror upstream behavior.
+
+use std::collections::{HashMap, HashSet};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::{Arc, Mutex};
 
 use zbus::blocking::connection::Builder;
 use zbus::interface;
 use zbus::zvariant::Value;
+
+use crate::params::NotifyParams;
+
+/// Reason codes from the freedesktop notification spec.
+pub const CLOSED_EXPIRED: u32 = 1;
+pub const CLOSED_DISMISSED: u32 = 2;
+pub const CLOSED_API: u32 = 3;
+/// Reserved: spec reason for undefined/reserved close sources.
+#[allow(dead_code)]
+pub const CLOSED_UNDEFINED: u32 = 4;
+
+/// Shared daemon state, read by the D-Bus thread, written by the UI.
+#[derive(Default)]
+pub struct SharedState {
+    pub dnd: AtomicBool,
+    pub inhibited: AtomicBool,
+    pub control_center_visible: AtomicBool,
+    /// Live notification ids (swaync: notification_ids).
+    pub notification_ids: Mutex<HashSet<u32>>,
+}
+
 /// Events the D-Bus server pushes to the GTK main loop.
 pub enum UiEvent {
-    Notify {
-        id: u32,
-        app_name: String,
-        summary: String,
-        body: String,
-        /// Raw expire_timeout from the spec: -1 = never, 0 = server default, >0 = ms
-        expire_timeout: i32,
-    },
-    /// Remove a notification card without emitting any signal:
-    /// the NotificationClosed signal is always emitted by the D-Bus layer,
-    /// which knows the correct reason code.
+    /// Show a new floating (popup) notification.
+    AddFloating { param: NotifyParams },
+    /// Replace a floating notification in place.
+    ReplaceFloating { old_id: u32, param: NotifyParams },
+    /// Silently hide a floating popup (notification stays alive in the CC).
+    RemoveFloating { id: u32 },
+    /// Fully dismiss: hide popup, drop from the CC store, forget the id.
     Close { id: u32 },
 }
 
 /// Commands the GTK main loop pushes to the D-Bus thread.
 pub enum DbusCommand {
-    EmitClosed { id: u32, reason: u32 },
+    EmitClosed {
+        id: u32,
+        reason: u32,
+    },
+    EmitActionInvoked {
+        id: u32,
+        action_key: String,
+    },
+    /// Emitted alongside ActionInvoked once xdg-activation lands (milestone 3).
+    #[allow(dead_code)]
+    EmitActivationToken {
+        id: u32,
+        token: String,
+    },
+    EmitNotificationReplied {
+        id: u32,
+        text: String,
+    },
+    /// Full dismissal driven by the UI (user click, expiry of a transient
+    /// notification): emits NotificationClosed(reason), removes the popup
+    /// and forgets the id. Mirrors swaync's request_dismiss_notification.
+    Dismiss {
+        id: u32,
+        reason: u32,
+    },
 }
-
-/// Reason codes from the freedesktop notification spec.
-pub const CLOSED_EXPIRED: u32 = 1;
-/// Reserved for milestone 3 (dismiss gestures).
-#[allow(dead_code)]
-pub const CLOSED_DISMISSED: u32 = 2;
-pub const CLOSED_API: u32 = 3;
 
 struct Notifications {
     ui: async_channel::Sender<UiEvent>,
-    cmd: mpsc::Sender<DbusCommand>,
-    next_id: AtomicU32,
+    cmd: std::sync::mpsc::Sender<DbusCommand>,
+    shared: Arc<SharedState>,
+    /// Monotonic notification id counter (swaync: noti_id).
+    noti_id: AtomicU32,
+    /// synchronous hint -> latest id (swaync: synchronous_ids).
+    synchronous_ids: Mutex<HashMap<String, u32>>,
+}
+
+impl Notifications {
+    fn send_ui(&self, ev: UiEvent) {
+        let _ = self.ui.send_blocking(ev);
+    }
 }
 
 #[interface(name = "org.freedesktop.Notifications")]
@@ -46,7 +94,12 @@ impl Notifications {
             "actions".into(),
             "body".into(),
             "body-markup".into(),
-            "icon-static".into(),
+            "body-images".into(),
+            "persistence".into(),
+            "synchronous".into(),
+            "private-synchronous".into(),
+            "x-canonical-private-synchronous".into(),
+            "inline-reply".into(),
         ]
     }
 
@@ -55,39 +108,110 @@ impl Notifications {
         &self,
         app_name: &str,
         replaces_id: u32,
-        _app_icon: &str,
+        app_icon: &str,
         summary: &str,
         body: &str,
-        _actions: Vec<String>,
-        _hints: HashMap<String, Value<'_>>,
+        actions: Vec<String>,
+        hints: HashMap<String, Value<'_>>,
         expire_timeout: i32,
     ) -> u32 {
-        let id = if replaces_id != 0 {
-            // Replace: drop the old card silently, keep the same id.
-            let _ = self
-                .ui
-                .send_blocking(UiEvent::Close { id: replaces_id })
-                .ok();
-            replaces_id
-        } else {
-            self.next_id.fetch_add(1, Ordering::Relaxed)
-        };
-        let _ = self.ui.send_blocking(UiEvent::Notify {
+        // swaync id semantics: only generate a fresh id when there is
+        // nothing to replace; never return 0.
+        let mut id = replaces_id;
+        let mut current = self.noti_id.load(Ordering::Relaxed);
+        if replaces_id == 0 || replaces_id > current {
+            current += 1;
+            self.noti_id.store(current, Ordering::Relaxed);
+            id = current;
+        }
+        let id = id.max(1);
+
+        let param = NotifyParams::parse(
             id,
-            app_name: app_name.to_owned(),
-            summary: summary.to_owned(),
-            body: body.to_owned(),
+            app_name,
+            replaces_id,
+            app_icon,
+            summary,
+            body,
+            &actions,
+            &hints,
             expire_timeout,
-        });
+        );
+
+        // Which notification (if any) does this one replace?
+        let mut replace = 0;
+        if id == replaces_id {
+            replace = replaces_id;
+        } else if let Some(syn) = param.synchronous.as_ref().filter(|s| !s.is_empty()) {
+            let mut syn_ids = self.synchronous_ids.lock().unwrap();
+            if let Some(r_id) = syn_ids.get(syn) {
+                replace = *r_id;
+            }
+            syn_ids.insert(syn.clone(), id);
+        }
+
+        // Floating popup policy.
+        let mut show_floating = true;
+        if self.shared.control_center_visible.load(Ordering::Relaxed) {
+            show_floating = false;
+        }
+        let bypass_dnd = param.bypass_dnd();
+        if !bypass_dnd
+            && (self.shared.dnd.load(Ordering::Relaxed)
+                || self.shared.inhibited.load(Ordering::Relaxed))
+        {
+            show_floating = false;
+        }
+
+        let ignore_cc = param.ignore_cc();
+        let mut added = false;
+        let mut removed = false;
+
+        if show_floating {
+            added = true;
+            if replace > 0 {
+                self.send_ui(UiEvent::ReplaceFloating {
+                    old_id: replace,
+                    param,
+                });
+            } else {
+                self.send_ui(UiEvent::AddFloating { param });
+            }
+        } else if replace > 0 {
+            removed = true;
+            self.send_ui(UiEvent::RemoveFloating { id: replace });
+        }
+
+        // Control-center store policy (swaync: notifications_widget).
+        if !ignore_cc {
+            added = true;
+            // CC list widget lands in milestone 4; the store update rides
+            // along the same events above.
+        } else if replace > 0 {
+            removed = true;
+        }
+
+        if added || removed {
+            let mut ids = self.shared.notification_ids.lock().unwrap();
+            if replace > 0 {
+                ids.remove(&replace);
+            }
+            if added {
+                ids.insert(id);
+            }
+        }
+
         id
     }
 
     fn close_notification(&self, id: u32) {
-        let _ = self.ui.send_blocking(UiEvent::Close { id }).ok();
+        // swaync: full dismiss through the API, reason CLOSED_BY_CLOSENOTIFICATION.
+        self.send_ui(UiEvent::Close { id });
         let _ = self.cmd.send(DbusCommand::EmitClosed {
             id,
             reason: CLOSED_API,
         });
+        self.shared.notification_ids.lock().unwrap().remove(&id);
     }
 
     fn get_server_information(&self) -> (String, String, String, String) {
@@ -95,7 +219,7 @@ impl Notifications {
             "yfiton".into(),
             "pajecawav".into(),
             env!("CARGO_PKG_VERSION").into(),
-            "1.2".into(),
+            "1.3".into(),
         )
     }
 }
@@ -103,9 +227,14 @@ impl Notifications {
 /// Spawn the D-Bus thread. Returns the channel used to request signal
 /// emission from the UI side. Terminates the process if the well-known
 /// name can't be acquired (another notification daemon is running).
-pub fn spawn(ui: async_channel::Sender<UiEvent>) -> mpsc::Sender<DbusCommand> {
-    let (cmd_tx, cmd_rx) = mpsc::channel::<DbusCommand>();
+pub fn spawn(
+    ui: async_channel::Sender<UiEvent>,
+    shared: Arc<SharedState>,
+) -> std::sync::mpsc::Sender<DbusCommand> {
+    let (cmd_tx, cmd_rx) = std::sync::mpsc::channel::<DbusCommand>();
     let cmd = cmd_tx.clone();
+    let ui_loop = ui.clone();
+    let shared_loop = shared.clone();
     std::thread::Builder::new()
         .name("yfiton-dbus".into())
         .spawn(move || {
@@ -113,7 +242,9 @@ pub fn spawn(ui: async_channel::Sender<UiEvent>) -> mpsc::Sender<DbusCommand> {
                 let iface = Notifications {
                     ui,
                     cmd,
-                    next_id: AtomicU32::new(1),
+                    shared,
+                    noti_id: AtomicU32::new(0),
+                    synchronous_ids: Mutex::new(HashMap::new()),
                 };
                 let conn = Builder::session()?
                     .name("org.freedesktop.Notifications")?
@@ -121,14 +252,60 @@ pub fn spawn(ui: async_channel::Sender<UiEvent>) -> mpsc::Sender<DbusCommand> {
                     .build()?;
 
                 for cmd in cmd_rx {
-                    let DbusCommand::EmitClosed { id, reason } = cmd;
-                    conn.emit_signal(
-                        None::<&str>,
-                        "/org/freedesktop/Notifications",
-                        "org.freedesktop.Notifications",
-                        "NotificationClosed",
-                        &(id, reason),
-                    )?;
+                    let path = "/org/freedesktop/Notifications";
+                    let iface_name = "org.freedesktop.Notifications";
+                    match cmd {
+                        DbusCommand::Dismiss { id, reason } => {
+                            // UI-driven full dismissal (swaync
+                            // request_dismiss_notification): close the popup,
+                            // emit the signal, forget the id.
+                            let _ = ui_loop.send_blocking(UiEvent::Close { id });
+                            shared_loop.notification_ids.lock().unwrap().remove(&id);
+                            conn.emit_signal(
+                                None::<&str>,
+                                path,
+                                iface_name,
+                                "NotificationClosed",
+                                &(id, reason),
+                            )?;
+                        }
+                        DbusCommand::EmitClosed { id, reason } => {
+                            conn.emit_signal(
+                                None::<&str>,
+                                path,
+                                iface_name,
+                                "NotificationClosed",
+                                &(id, reason),
+                            )?;
+                        }
+                        DbusCommand::EmitActionInvoked { id, action_key } => {
+                            conn.emit_signal(
+                                None::<&str>,
+                                path,
+                                iface_name,
+                                "ActionInvoked",
+                                &(id, action_key),
+                            )?;
+                        }
+                        DbusCommand::EmitActivationToken { id, token } => {
+                            conn.emit_signal(
+                                None::<&str>,
+                                path,
+                                iface_name,
+                                "ActivationToken",
+                                &(id, token),
+                            )?;
+                        }
+                        DbusCommand::EmitNotificationReplied { id, text } => {
+                            conn.emit_signal(
+                                None::<&str>,
+                                path,
+                                iface_name,
+                                "NotificationReplied",
+                                &(id, text),
+                            )?;
+                        }
+                    }
                 }
                 Ok(())
             })();
