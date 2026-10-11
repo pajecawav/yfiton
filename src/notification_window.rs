@@ -18,6 +18,7 @@ use crate::config::Config;
 use crate::dbus_server::{CLOSED_DISMISSED, CLOSED_EXPIRED, DbusCommand, UiEvent};
 use crate::icons;
 use crate::params::{NotifyParams, Urgency};
+use crate::xdg_activation::XdgActivation;
 
 struct Card {
     root: gtk::Widget,
@@ -30,10 +31,16 @@ pub struct NotiArea {
     cards: RefCell<HashMap<u32, Card>>,
     dbus: mpsc::Sender<DbusCommand>,
     cfg: Config,
+    activation: Option<Rc<XdgActivation>>,
 }
 
 impl NotiArea {
-    pub fn new(dbus: mpsc::Sender<DbusCommand>, cfg: &Config, app: &gtk::Application) -> Rc<Self> {
+    pub fn new(
+        dbus: mpsc::Sender<DbusCommand>,
+        cfg: &Config,
+        app: &gtk::Application,
+        activation: Option<Rc<XdgActivation>>,
+    ) -> Rc<Self> {
         let win = gtk::Window::new();
         win.add_css_class("notification-window");
         win.set_application(Some(app));
@@ -58,6 +65,7 @@ impl NotiArea {
             cards: RefCell::new(HashMap::new()),
             dbus,
             cfg: cfg.clone(),
+            activation,
         })
     }
 
@@ -75,10 +83,18 @@ impl NotiArea {
 
     fn show(self: &Rc<Self>, param: NotifyParams, _position: Option<u32>) {
         let id = param.applied_id;
-        let card = build_card(&param, &self.dbus, &self.cfg);
+        let card = build_card(&param, &self.dbus, &self.cfg, self.activation.as_ref());
 
-        self.list.append(&card);
+        // Slide-down reveal on appearance (animatedList-lite).
+        let revealer = gtk::Revealer::new();
+        revealer.set_transition_type(gtk::RevealerTransitionType::SlideDown);
+        revealer.set_transition_duration(200);
+        revealer.set_child(Some(&card));
+        revealer.set_reveal_child(false);
+        self.list.append(&revealer);
         self.win.set_visible(true);
+        revealer.set_reveal_child(true);
+        let root = revealer.upcast::<gtk::Widget>();
 
         // swaync timeout semantics (notification.vala::add_notification_timeout)
         let ms = effective_timeout_ms(&param, &self.cfg).unwrap_or(0);
@@ -108,9 +124,7 @@ impl NotiArea {
             })
         });
 
-        self.cards
-            .borrow_mut()
-            .insert(id, Card { root: card, timer });
+        self.cards.borrow_mut().insert(id, Card { root, timer });
     }
 
     /// Remove a card and cancel its timer (no signal emitted).
@@ -161,7 +175,36 @@ fn markup_or_plain(s: &str) -> glib::GString {
     }
 }
 
-fn build_card(param: &NotifyParams, dbus: &mpsc::Sender<DbusCommand>, cfg: &Config) -> gtk::Widget {
+/// Emit the spec signal sequence for an invoked action:
+/// ActivationToken (if the compositor provides xdg-activation) followed by
+/// ActionInvoked, then dismissal unless the notification is resident.
+fn invoke_action(
+    dbus: &mpsc::Sender<DbusCommand>,
+    activation: Option<&Rc<XdgActivation>>,
+    id: u32,
+    action_key: String,
+    resident: bool,
+) {
+    if let Some(activation) = activation
+        && let Some(token) = activation.request_token()
+    {
+        let _ = dbus.send(DbusCommand::EmitActivationToken { id, token });
+    }
+    let _ = dbus.send(DbusCommand::EmitActionInvoked { id, action_key });
+    if !resident {
+        let _ = dbus.send(DbusCommand::Dismiss {
+            id,
+            reason: CLOSED_DISMISSED,
+        });
+    }
+}
+
+fn build_card(
+    param: &NotifyParams,
+    dbus: &mpsc::Sender<DbusCommand>,
+    cfg: &Config,
+    activation: Option<&Rc<XdgActivation>>,
+) -> gtk::Widget {
     let card = gtk::Box::new(gtk::Orientation::Vertical, 6);
     card.add_css_class("notification-card");
     card.add_css_class(param.urgency.css_class());
@@ -180,6 +223,7 @@ fn build_card(param: &NotifyParams, dbus: &mpsc::Sender<DbusCommand>, cfg: &Conf
 
     let titles = gtk::Box::new(gtk::Orientation::Vertical, 2);
     titles.set_valign(gtk::Align::Center);
+    titles.set_hexpand(true);
     let app = gtk::Label::new(Some(&param.display_name));
     app.add_css_class("noti-app-name");
     app.set_xalign(0.0);
@@ -202,6 +246,24 @@ fn build_card(param: &NotifyParams, dbus: &mpsc::Sender<DbusCommand>, cfg: &Conf
         titles.append(&body);
     }
     header.append(&titles);
+
+    // Close button
+    {
+        let close = gtk::Button::with_label("✕");
+        close.add_css_class("noti-close");
+        close.set_valign(gtk::Align::Start);
+        close.set_halign(gtk::Align::End);
+        close.set_hexpand(true);
+        let id = param.applied_id;
+        let dbus_tx = dbus.clone();
+        close.connect_clicked(move |_| {
+            let _ = dbus_tx.send(DbusCommand::Dismiss {
+                id,
+                reason: CLOSED_DISMISSED,
+            });
+        });
+        header.append(&close);
+    }
     card.append(&header);
 
     // Progress value (synchronous notifications like volume)
@@ -249,17 +311,9 @@ fn build_card(param: &NotifyParams, dbus: &mpsc::Sender<DbusCommand>, cfg: &Conf
             let key = action.identifier.clone();
             let resident = param.resident;
             let dbus_tx = dbus.clone();
+            let act = activation.cloned();
             btn.connect_clicked(move |_| {
-                let _ = dbus_tx.send(DbusCommand::EmitActionInvoked {
-                    id,
-                    action_key: key.clone(),
-                });
-                if !resident {
-                    let _ = dbus_tx.send(DbusCommand::Dismiss {
-                        id,
-                        reason: CLOSED_DISMISSED,
-                    });
-                }
+                invoke_action(&dbus_tx, act.as_ref(), id, key.clone(), resident);
             });
             actions.append(&btn);
         }
@@ -272,19 +326,27 @@ fn build_card(param: &NotifyParams, dbus: &mpsc::Sender<DbusCommand>, cfg: &Conf
         let id = param.applied_id;
         let resident = param.resident;
         let dbus_tx = dbus.clone();
+        let act = activation.cloned();
         click.connect_released(move |_, _, _, _| {
-            let _ = dbus_tx.send(DbusCommand::EmitActionInvoked {
-                id,
-                action_key: "default".to_string(),
-            });
-            if !resident {
+            invoke_action(&dbus_tx, act.as_ref(), id, "default".to_string(), resident);
+        });
+        card.add_controller(click);
+    }
+
+    // Swipe-to-dismiss (horizontal drag past a threshold).
+    {
+        let swipe = gtk::GestureDrag::new();
+        let id = param.applied_id;
+        let dbus_tx = dbus.clone();
+        swipe.connect_drag_end(move |_, offset_x, _y| {
+            if offset_x.abs() > 80.0 {
                 let _ = dbus_tx.send(DbusCommand::Dismiss {
                     id,
                     reason: CLOSED_DISMISSED,
                 });
             }
         });
-        card.add_controller(click);
+        card.add_controller(swipe);
     }
 
     card.upcast()

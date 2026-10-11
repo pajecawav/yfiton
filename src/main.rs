@@ -8,6 +8,7 @@ mod desktop;
 mod icons;
 mod notification_window;
 mod params;
+mod xdg_activation;
 
 fn main() {
     app::run();

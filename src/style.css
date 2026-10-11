@@ -45,6 +45,20 @@
   border-radius: 8px;
 }
 
+.noti-close {
+  background: transparent;
+  border: none;
+  box-shadow: none;
+  opacity: 0.45;
+  padding: 0 4px;
+  min-width: 24px;
+  min-height: 24px;
+}
+
+.noti-close:hover {
+  opacity: 1;
+}
+
 .control-center {
   background: rgba(29, 32, 33, 0.98);
   border-radius: 16px;

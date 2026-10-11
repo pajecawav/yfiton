@@ -33,7 +33,12 @@ pub fn run() {
 
         // Windows keep the GtkApplication alive (linked via set_application).
         let gtk_app = app.upcast_ref::<gtk::Application>();
-        let noti = NotiArea::new(cmd_tx.clone(), &cfg, gtk_app);
+        let activation = gtk4::gdk::Display::default()
+            .and_then(|d| crate::xdg_activation::XdgActivation::attach(&d));
+        if activation.is_none() {
+            eprintln!("yfiton: xdg-activation-v1 unavailable, tokens disabled");
+        }
+        let noti = NotiArea::new(cmd_tx.clone(), &cfg, gtk_app, activation);
         let _cc = ControlCenter::new(&cfg, gtk_app);
 
         glib::MainContext::default().spawn_local(async move {
