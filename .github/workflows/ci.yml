@@ -1,0 +1,30 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    container:
+      image: archlinux:base-devel
+    steps:
+      - name: Install deps
+        run: |
+          pacman -Syu --noconfirm git gtk4 libadwaita gtk4-layer-shell
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy, rustfmt
+      - name: Checkout
+        uses: actions/checkout@v4
+      - name: Build
+        run: cargo build --verbose
+      - name: Clippy
+        run: cargo clippy -- -D warnings
+      - name: Rustfmt
+        run: cargo fmt --check
+      - name: Tests
+        run: cargo test --verbose
