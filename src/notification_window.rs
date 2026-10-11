@@ -69,15 +69,29 @@ impl NotiArea {
         })
     }
 
-    pub fn handle_event(self: &Rc<Self>, ev: UiEvent) {
+    pub fn handle_event(self: &Rc<Self>, ev: &UiEvent) {
         match ev {
-            UiEvent::AddFloating { param } => self.show(param, None),
-            UiEvent::ReplaceFloating { old_id, param } => {
-                self.remove_card(old_id);
-                self.show(param, None);
+            UiEvent::Notify {
+                param,
+                floating,
+                replace,
+                ..
+            } => {
+                if let Some(old) = replace {
+                    self.remove_card(*old);
+                }
+                if *floating {
+                    self.show(param.clone(), None);
+                }
             }
-            UiEvent::RemoveFloating { id } => self.remove_card(id),
-            UiEvent::Close { id } => self.remove_card(id),
+            UiEvent::RemoveFloating { id } => self.remove_card(*id),
+            UiEvent::Close { id } => self.remove_card(*id),
+            UiEvent::CloseAll => {
+                let ids: Vec<u32> = self.cards.borrow().keys().copied().collect();
+                for id in ids {
+                    self.remove_card(id);
+                }
+            }
         }
     }
 
@@ -167,7 +181,7 @@ fn effective_timeout_ms(param: &NotifyParams, cfg: &Config) -> Option<u32> {
 }
 
 /// Use Pango markup when it parses; fall back to the raw string.
-fn markup_or_plain(s: &str) -> glib::GString {
+pub(crate) fn markup_or_plain(s: &str) -> glib::GString {
     if pango::parse_markup(s, '\0').is_ok() {
         glib::GString::from(s)
     } else {

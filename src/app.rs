@@ -39,11 +39,12 @@ pub fn run() {
             eprintln!("yfiton: xdg-activation-v1 unavailable, tokens disabled");
         }
         let noti = NotiArea::new(cmd_tx.clone(), &cfg, gtk_app, activation);
-        let _cc = ControlCenter::new(&cfg, gtk_app);
+        let cc = ControlCenter::new(&cfg, gtk_app, cmd_tx.clone(), shared.clone());
 
         glib::MainContext::default().spawn_local(async move {
             while let Ok(ev) = ui_rx.recv().await {
-                noti.handle_event(ev);
+                noti.handle_event(&ev);
+                cc.handle_event(&ev);
             }
         });
     });

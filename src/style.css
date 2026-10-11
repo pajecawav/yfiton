@@ -70,3 +70,36 @@
   font-size: 130%;
   font-weight: 700;
 }
+
+.cc-count {
+  opacity: 0.6;
+  font-weight: 700;
+}
+
+.cc-list {
+  background: transparent;
+}
+
+.cc-list > row {
+  background: rgba(255, 255, 255, 0.06);
+  border-radius: 10px;
+  margin: 3px 0;
+}
+
+.cc-group > box {
+  background: rgba(255, 255, 255, 0.06);
+  border-radius: 10px;
+}
+
+.cc-empty {
+  opacity: 0.55;
+}
+
+.cc-time {
+  opacity: 0.55;
+  font-size: 85%;
+}
+
+.cc-clear {
+  border-radius: 8px;
+}

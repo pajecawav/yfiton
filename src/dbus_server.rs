@@ -31,15 +31,23 @@ pub struct SharedState {
 }
 
 /// Events the D-Bus server pushes to the GTK main loop.
+#[allow(clippy::large_enum_variant)]
 pub enum UiEvent {
-    /// Show a new floating (popup) notification.
-    AddFloating { param: NotifyParams },
-    /// Replace a floating notification in place.
-    ReplaceFloating { old_id: u32, param: NotifyParams },
+    /// New/replaced notification. `floating` shows a popup, `cc_add`
+    /// inserts into the control-center store. `replace` is the old id
+    /// being replaced (semantics of swaync's new_notification).
+    Notify {
+        param: NotifyParams,
+        floating: bool,
+        cc_add: bool,
+        replace: Option<u32>,
+    },
     /// Silently hide a floating popup (notification stays alive in the CC).
     RemoveFloating { id: u32 },
     /// Fully dismiss: hide popup, drop from the CC store, forget the id.
     Close { id: u32 },
+    /// Fully dismiss everything (control center "Clear All" / client).
+    CloseAll,
 }
 
 /// Commands the GTK main loop pushes to the D-Bus thread.
@@ -52,8 +60,8 @@ pub enum DbusCommand {
         id: u32,
         action_key: String,
     },
-    /// Emitted alongside ActionInvoked once xdg-activation lands (milestone 3).
-    #[allow(dead_code)]
+    /// Emitted before ActionInvoked when the compositor provides an
+    /// xdg-activation token (click-to-focus).
     EmitActivationToken {
         id: u32,
         token: String,
@@ -67,6 +75,10 @@ pub enum DbusCommand {
     /// and forgets the id. Mirrors swaync's request_dismiss_notification.
     Dismiss {
         id: u32,
+        reason: u32,
+    },
+    /// UI-driven "Clear All": NotificationClosed(reason) for every live id.
+    DismissAll {
         reason: u32,
     },
 }
@@ -164,34 +176,22 @@ impl Notifications {
         }
 
         let ignore_cc = param.ignore_cc();
-        let mut added = false;
-        let mut removed = false;
 
-        if show_floating {
-            added = true;
-            if replace > 0 {
-                self.send_ui(UiEvent::ReplaceFloating {
-                    old_id: replace,
-                    param,
-                });
-            } else {
-                self.send_ui(UiEvent::AddFloating { param });
-            }
+        if show_floating || !ignore_cc {
+            let ev = UiEvent::Notify {
+                param,
+                floating: show_floating,
+                cc_add: !ignore_cc,
+                replace: (replace > 0).then_some(replace),
+            };
+            self.send_ui(ev);
         } else if replace > 0 {
-            removed = true;
+            // Neither shown nor stored: drop whatever the old id was.
             self.send_ui(UiEvent::RemoveFloating { id: replace });
         }
 
-        // Control-center store policy (swaync: notifications_widget).
-        if !ignore_cc {
-            added = true;
-            // CC list widget lands in milestone 4; the store update rides
-            // along the same events above.
-        } else if replace > 0 {
-            removed = true;
-        }
-
-        if added || removed {
+        let added = show_floating || !ignore_cc;
+        if added || replace > 0 {
             let mut ids = self.shared.notification_ids.lock().unwrap();
             if replace > 0 {
                 ids.remove(&replace);
@@ -202,6 +202,25 @@ impl Notifications {
         }
 
         id
+    }
+
+    /// swaync control-center / client behavior: dismiss every live
+    /// notification with the given reason.
+    fn dismiss_all(&self, reason: u32) {
+        let ids: Vec<u32> = self
+            .shared
+            .notification_ids
+            .lock()
+            .unwrap()
+            .drain()
+            .collect();
+        if ids.is_empty() {
+            return;
+        }
+        self.send_ui(UiEvent::CloseAll);
+        for id in ids {
+            let _ = self.cmd.send(DbusCommand::EmitClosed { id, reason });
+        }
     }
 
     fn close_notification(&self, id: u32) {
@@ -268,6 +287,26 @@ pub fn spawn(
                                 "NotificationClosed",
                                 &(id, reason),
                             )?;
+                        }
+                        DbusCommand::DismissAll { reason } => {
+                            let ids: Vec<u32> = shared_loop
+                                .notification_ids
+                                .lock()
+                                .unwrap()
+                                .drain()
+                                .collect();
+                            if !ids.is_empty() {
+                                let _ = ui_loop.send_blocking(UiEvent::CloseAll);
+                                for id in ids {
+                                    conn.emit_signal(
+                                        None::<&str>,
+                                        path,
+                                        iface_name,
+                                        "NotificationClosed",
+                                        &(id, reason),
+                                    )?;
+                                }
+                            }
                         }
                         DbusCommand::EmitClosed { id, reason } => {
                             conn.emit_signal(
