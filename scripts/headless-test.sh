@@ -140,6 +140,22 @@ sleep 2.0
 grim "\$T/shot3-spec.png" || echo "FAIL: grim shot3" >> "\$T/dbus.log"
 kill \$NS_PID 2>/dev/null || true
 
+# --- Milestone 6: control API through yfiton-client ---
+CLIENT="\${YFITON_CLIENT:-\$(dirname "\$BIN")/yfiton-client}"
+{
+  echo "count: \$("\$CLIENT" count 2>&1)"
+  echo "is-dnd: \$("\$CLIENT" is-dnd 2>&1)"
+  echo "toggle-dnd: \$("\$CLIENT" toggle-dnd 2>&1)"
+  echo "is-dnd-after: \$("\$CLIENT" is-dnd 2>&1)"
+  echo "dnd-off: \$("\$CLIENT" dnd-off 2>&1)"
+  echo "add-inhibitor: \$("\$CLIENT" add-inhibitor rig-inhibitor 2>&1)"
+  echo "inhibitors: \$("\$CLIENT" inhibitors 2>&1)"
+  echo "remove-inhibitor: \$("\$CLIENT" remove-inhibitor rig-inhibitor 2>&1)"
+  echo "inhibitors-after: \$("\$CLIENT" inhibitors 2>&1)"
+  echo "close-all: \$("\$CLIENT" close-all 2>&1)"
+  echo "count-after-close: \$("\$CLIENT" count 2>&1)"
+} > "\$T/control.log" 2>&1
+
 kill \$YF_PID 2>/dev/null || true
 sleep 0.5
 
@@ -170,6 +186,8 @@ echo "== results in $T =="
 ls -la "$T"/*.png 2>/dev/null || echo "NO SCREENSHOTS PRODUCED"
 echo "== dbus.log =="
 cat "$T/dbus.log"
+echo "== control.log =="
+cat "$T/control.log" 2>/dev/null || echo "NO CONTROL LOG"
 echo "== NotificationClosed signals =="
 if grep -q "NotificationClosed" "$T/monitor.log" 2>/dev/null; then
   grep -A3 "NotificationClosed" "$T/monitor.log" | head -20

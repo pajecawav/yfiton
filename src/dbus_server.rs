@@ -359,6 +359,7 @@ pub fn spawn(
                 };
                 let conn = Builder::session()?
                     .name("org.freedesktop.Notifications")?
+                    .name("io.github.pajecawav.yfiton.cc")?
                     .serve_at("/org/freedesktop/Notifications", iface)?
                     .serve_at(
                         "/io/github/pajecawav/yfiton/cc",

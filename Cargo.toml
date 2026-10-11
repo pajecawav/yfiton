@@ -5,6 +5,7 @@ edition = "2024"
 
 [dependencies]
 async-channel = "2.5.0"
+clap = { version = "4.6.7", features = ["derive"] }
 gdk4-wayland = "0.11.5"
 gtk4 = { version = "0.11.5", features = ["v4_16"] }
 gtk4-layer-shell = "0.8.1"
@@ -14,3 +15,11 @@ serde_json = "1.0.154"
 wayland-client = "0.31.15"
 wayland-protocols = { version = "0.32.13", features = ["client", "staging"] }
 zbus = { version = "5.19.0", features = ["blocking"] }
+
+[[bin]]
+name = "yfiton"
+path = "src/main.rs"
+
+[[bin]]
+name = "yfiton-client"
+path = "src/yfiton_client.rs"
