@@ -279,12 +279,14 @@ impl Control {
     fn toggle_dnd(&self) -> bool {
         let next = !self.shared.dnd.load(Ordering::Relaxed);
         self.shared.dnd.store(next, Ordering::Relaxed);
+        crate::config::save_dnd(next);
         next
     }
 
     /// Set Do Not Disturb; returns the new state.
     fn set_dnd(&self, state: bool) -> bool {
         self.shared.dnd.store(state, Ordering::Relaxed);
+        crate::config::save_dnd(state);
         state
     }
 

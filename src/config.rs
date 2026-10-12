@@ -187,3 +187,31 @@ pub fn current() -> Config {
 pub fn set_current(cfg: &Config) {
     *GLOBAL.write().unwrap() = Some(cfg.clone());
 }
+
+/// Daemon state persistence (DnD flag), a file-based replacement for
+/// swaync's gsettings key.
+fn state_path() -> Option<PathBuf> {
+    let base = std::env::var_os("XDG_CONFIG_HOME")
+        .map(PathBuf::from)
+        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config")))?;
+    Some(base.join("yfiton").join("state.json"))
+}
+
+pub fn load_dnd() -> bool {
+    let Some(path) = state_path() else {
+        return false;
+    };
+    std::fs::read_to_string(path)
+        .ok()
+        .and_then(|raw| serde_json::from_str::<serde_json::Value>(&raw).ok())
+        .and_then(|v| v.get("dnd").and_then(|d| d.as_bool()))
+        .unwrap_or(false)
+}
+
+pub fn save_dnd(dnd: bool) {
+    let Some(path) = state_path() else { return };
+    if let Some(dir) = path.parent() {
+        let _ = std::fs::create_dir_all(dir);
+    }
+    let _ = std::fs::write(path, format!("{{\"dnd\": {dnd}}}"));
+}

@@ -29,6 +29,9 @@ pub fn run() {
         let cfg = config::load();
         config::set_current(&cfg);
         let shared = Arc::new(SharedState::default());
+        shared
+            .dnd
+            .store(config::load_dnd(), std::sync::atomic::Ordering::Relaxed);
         let (ui_tx, ui_rx) = async_channel::unbounded::<UiEvent>();
         let cmd_tx = dbus_server::spawn(ui_tx.clone(), shared.clone());
 
@@ -41,6 +44,17 @@ pub fn run() {
         }
         let noti = NotiArea::new(cmd_tx.clone(), &cfg, gtk_app, activation);
         let cc = ControlCenter::new(&cfg, gtk_app, cmd_tx.clone(), shared.clone());
+
+        // PulseAudio volume watcher -> CC widget
+        let (vol_tx, vol_rx) = async_channel::unbounded::<crate::volume::VolumeEvent>();
+        let pulse = crate::volume::init(vol_tx.clone());
+        cc.set_pulse(pulse);
+        let cc_vol = std::rc::Rc::clone(&cc);
+        glib::MainContext::default().spawn_local(async move {
+            while let Ok(crate::volume::VolumeEvent::Update(state)) = vol_rx.recv().await {
+                cc_vol.handle_volume(state);
+            }
+        });
 
         // MPRIS player watcher -> CC widget
         let (mpris_tx, mpris_rx) = async_channel::unbounded::<crate::mpris::MprisEvent>();

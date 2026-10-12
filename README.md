@@ -54,12 +54,13 @@ replacement, transient semantics, actions, inline-reply, icon priority
 chain, progress values), popups with animations/gestures/close buttons,
 xdg-activation tokens, control center with grouped notification history,
 DnD + inhibitors policy, config-driven widgets (title, dnd, label,
-buttons-grid, menubar, calendar, backlight), scripting, control API and
-client, packaging.
+buttons-grid, menubar, calendar, backlight, MPRIS, PulseAudio volume),
+inline body images, scripting, control API and client, packaging, DnD
+persistence.
 
-Remaining vs swaync: MPRIS and PulseAudio volume widgets, inline images in
-bodies (body-images capability), finer animation parity (swipe follow),
-gsettings persistence for DnD.
+Remaining vs swaync: swipe-follow animation during gestures, per-app
+(PulseAudio sink-input) volume rows, event-driven MPRIS updates (currently
+1s snapshots), notification grouping config toggle.
 
 ## License
 

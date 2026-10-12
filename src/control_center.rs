@@ -89,6 +89,11 @@ pub struct ControlCenter {
     shared: Arc<SharedState>,
     cfg: RefCell<Config>,
     mpris_box: RefCell<Option<gtk::Box>>,
+    pulse: RefCell<Option<crate::volume::PulseHandle>>,
+    volume_slider: RefCell<Option<gtk::Scale>>,
+    volume_mute: RefCell<Option<gtk::ToggleButton>>,
+    volume_label: RefCell<Option<gtk::Label>>,
+    volume_state: RefCell<Option<crate::volume::VolumeState>>,
 }
 
 impl ControlCenter {
@@ -145,6 +150,11 @@ impl ControlCenter {
             shared,
             cfg: RefCell::new(cfg.clone()),
             mpris_box: RefCell::new(None),
+            pulse: RefCell::new(None),
+            volume_slider: RefCell::new(None),
+            volume_mute: RefCell::new(None),
+            volume_label: RefCell::new(None),
+            volume_state: RefCell::new(None),
         });
 
         let shared_hide = this.shared.clone();
@@ -259,6 +269,7 @@ impl ControlCenter {
                 "backlight" => self.build_backlight(),
                 "inhibitors" => self.build_inhibitors(cfg.widget_config.get("inhibitors")),
                 "mpris" => Some(self.build_mpris()),
+                "volume" => self.build_volume(),
                 other => {
                     eprintln!("yfiton: unknown widget '{other}' skipped");
                     None
@@ -309,6 +320,7 @@ impl ControlCenter {
         dnd.set_active(self.shared.dnd.load(Ordering::Relaxed));
         dnd.connect_active_notify(move |sw| {
             shared.dnd.store(sw.is_active(), Ordering::Relaxed);
+            crate::config::save_dnd(sw.is_active());
         });
         dnd.upcast()
     }
@@ -411,6 +423,71 @@ impl ControlCenter {
         label.set_halign(gtk::Align::Start);
         label.add_css_class("cc-inhibitors");
         Some(label.upcast())
+    }
+
+    /// Connect the PulseAudio handle after construction (app layer).
+    pub fn set_pulse(self: &Rc<Self>, handle: Option<crate::volume::PulseHandle>) {
+        *self.pulse.borrow_mut() = handle;
+    }
+
+    fn build_volume(self: &Rc<Self>) -> Option<gtk::Widget> {
+        if self.pulse.borrow().is_none() {
+            let label = gtk::Label::new(Some("Volume unavailable"));
+            label.add_css_class("cc-empty");
+            return Some(label.upcast());
+        }
+        let row = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+        let mute = gtk::ToggleButton::with_label("🔇");
+        let slider = gtk::Scale::with_range(gtk::Orientation::Horizontal, 0.0, 100.0, 1.0);
+        slider.set_hexpand(true);
+        slider.add_css_class("cc-volume");
+        let label = gtk::Label::new(None);
+        label.add_css_class("cc-volume-label");
+
+        let this = Rc::downgrade(self);
+        slider.connect_value_changed(move |s| {
+            if let Some(this) = this.upgrade() {
+                let pulse = this.pulse.borrow().clone();
+                let state = this.volume_state.borrow().clone();
+                if let (Some(pulse), Some(state)) = (pulse, state) {
+                    pulse.set_percent(&state.sink_name, s.value() as u32);
+                }
+            }
+        });
+        let this = Rc::downgrade(self);
+        mute.connect_toggled(move |m| {
+            if let Some(this) = this.upgrade() {
+                let pulse = this.pulse.borrow().clone();
+                let state = this.volume_state.borrow().clone();
+                if let (Some(pulse), Some(state)) = (pulse, state) {
+                    pulse.set_muted(&state.sink_name, m.is_active());
+                }
+            }
+        });
+
+        row.append(&mute);
+        row.append(&slider);
+        row.append(&label);
+        *self.volume_slider.borrow_mut() = Some(slider);
+        *self.volume_mute.borrow_mut() = Some(mute);
+        *self.volume_label.borrow_mut() = Some(label);
+        Some(row.upcast())
+    }
+
+    /// Push a fresh default-sink snapshot into the volume widget.
+    pub fn handle_volume(self: &Rc<Self>, state: crate::volume::VolumeState) {
+        *self.volume_state.borrow_mut() = Some(state.clone());
+        if let Some(slider) = self.volume_slider.borrow().as_ref()
+            && slider.value() as u32 != state.percent
+        {
+            slider.set_value(f64::from(state.percent));
+        }
+        if let Some(mute) = self.volume_mute.borrow().as_ref() {
+            mute.set_active(state.muted);
+        }
+        if let Some(label) = self.volume_label.borrow().as_ref() {
+            label.set_text(&format!("{}%", state.percent));
+        }
     }
 
     fn build_mpris(self: &Rc<Self>) -> gtk::Widget {
