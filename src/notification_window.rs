@@ -185,6 +185,51 @@ fn effective_timeout_ms(param: &NotifyParams, cfg: &Config) -> Option<u32> {
     if ms == 0 { None } else { Some(ms) }
 }
 
+/// Body segment: markup text or an inline image (swaync body-images).
+#[derive(Debug, Clone, PartialEq)]
+pub enum Segment {
+    Text(String),
+    Image(String),
+}
+
+/// Split a notification body into text/image segments on
+/// `<img src="..."/>` tags (swaync's Body_Parser behavior).
+pub fn parse_body_images(body: &str) -> Vec<Segment> {
+    let mut out = Vec::new();
+    let mut rest = body;
+    while let Some(start) = rest.find("<img") {
+        let (text, after) = rest.split_at(start);
+        if !text.is_empty() {
+            out.push(Segment::Text(text.to_string()));
+        }
+        let Some(src_rel) = after.find("src=\"") else {
+            // Malformed tag: merge the remainder into the text stream.
+            match out.last_mut() {
+                Some(Segment::Text(t)) => t.push_str(after),
+                _ => out.push(Segment::Text(after.to_string())),
+            }
+            rest = "";
+            break;
+        };
+        let after_src = &after[src_rel + 5..];
+        let Some(end) = after_src.find('"') else {
+            out.push(Segment::Text(after.to_string()));
+            rest = "";
+            break;
+        };
+        out.push(Segment::Image(after_src[..end].to_string()));
+        let tail = match after_src[end..].find('>') {
+            Some(gt) => &after_src[end + gt + 1..],
+            None => "",
+        };
+        rest = tail.strip_prefix("</img>").unwrap_or(tail);
+    }
+    if !rest.is_empty() {
+        out.push(Segment::Text(rest.to_string()));
+    }
+    out
+}
+
 /// Use Pango markup when it parses; fall back to the raw string.
 pub(crate) fn markup_or_plain(s: &str) -> glib::GString {
     if pango::parse_markup(s, '\0').is_ok() {
@@ -264,12 +309,45 @@ fn build_card(
     titles.append(&summary);
 
     if !param.body.is_empty() {
-        let body = gtk::Label::new(None);
-        body.add_css_class("noti-body");
-        body.set_xalign(0.0);
-        body.set_wrap(true);
-        body.set_markup(&markup_or_plain(&param.body));
-        titles.append(&body);
+        let segments = crate::notification_window::parse_body_images(&param.body);
+        if segments.len() > 1 || matches!(segments.first(), Some(Segment::Image(_))) {
+            // Mixed content: stack text labels and inline images.
+            for segment in &segments {
+                match segment {
+                    Segment::Text(text) => {
+                        let label = gtk::Label::new(None);
+                        label.add_css_class("noti-body");
+                        label.set_xalign(0.0);
+                        label.set_wrap(true);
+                        label.set_markup(&markup_or_plain(text));
+                        titles.append(&label);
+                    }
+                    Segment::Image(src) => {
+                        let path = src.strip_prefix("file://").unwrap_or(src);
+                        let path = crate::params::unescape_uri(path);
+                        if let Ok(texture) =
+                            gtk4::gdk::Texture::from_file(&gtk::gio::File::for_path(&path))
+                        {
+                            let pic = gtk::Picture::new();
+                            pic.set_paintable(Some(&texture));
+                            pic.set_content_fit(gtk::ContentFit::Contain);
+                            pic.set_can_shrink(true);
+                            pic.set_size_request(160, -1);
+                            pic.set_height_request(90);
+                            pic.add_css_class("noti-body-image");
+                            titles.append(&pic);
+                        }
+                    }
+                }
+            }
+        } else {
+            let body = gtk::Label::new(None);
+            body.add_css_class("noti-body");
+            body.set_xalign(0.0);
+            body.set_wrap(true);
+            body.set_markup(&markup_or_plain(&param.body));
+            titles.append(&body);
+        }
     }
     header.append(&titles);
 
@@ -419,6 +497,41 @@ mod tests {
         assert_eq!(
             effective_timeout_ms(&param(Urgency::Low, -1), &cfg()),
             Some(5_000)
+        );
+    }
+}
+
+#[cfg(test)]
+mod body_tests {
+    use super::*;
+
+    #[test]
+    fn splits_text_and_images() {
+        let segs = parse_body_images("hello <img src=\"file:///a.png\"/> world");
+        assert_eq!(
+            segs,
+            vec![
+                Segment::Text("hello ".into()),
+                Segment::Image("file:///a.png".into()),
+                Segment::Text(" world".into()),
+            ]
+        );
+    }
+
+    #[test]
+    fn plain_body_is_single_text() {
+        assert_eq!(
+            parse_body_images("just <b>text</b>"),
+            vec![Segment::Text("just <b>text</b>".into())]
+        );
+    }
+
+    #[test]
+    fn malformed_tag_is_text() {
+        let segs = parse_body_images("a <imagen src b");
+        assert_eq!(
+            segs,
+            vec![Segment::Text("a <imagen src b".into())]
         );
     }
 }
