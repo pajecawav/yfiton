@@ -30,10 +30,11 @@ fn application_dirs() -> Vec<PathBuf> {
         for d in std::env::split_paths(&xdd) {
             dirs.push(d.join("applications"));
         }
-    } else {
-        dirs.push(PathBuf::from("/usr/local/share/applications"));
-        dirs.push(PathBuf::from("/usr/share/applications"));
     }
+    // System paths are always consulted: the lookup is read-only and safe
+    // even under a scrubbed XDG_DATA_DIRS (headless test rigs).
+    dirs.push(PathBuf::from("/usr/local/share/applications"));
+    dirs.push(PathBuf::from("/usr/share/applications"));
     dirs
 }
 

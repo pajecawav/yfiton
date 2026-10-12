@@ -46,6 +46,7 @@ impl Store {
         self.map.clear();
     }
 
+    #[allow(dead_code)] // kept for parity with swaync notifications_widget.n_notifications
     pub fn len(&self) -> usize {
         self.order.len()
     }
@@ -81,11 +82,9 @@ impl Store {
 pub struct ControlCenter {
     pub win: gtk::Window,
     root: gtk::Box,
-    list_box: gtk::ListBox,
-    placeholder: gtk::Label,
-    count_label: gtk::Label,
     store: RefCell<Store>,
     dbus: mpsc::Sender<DbusCommand>,
+    ui: async_channel::Sender<UiEvent>,
     shared: Arc<SharedState>,
     cfg: RefCell<Config>,
     mpris_box: RefCell<Option<gtk::Box>>,
@@ -101,6 +100,7 @@ impl ControlCenter {
         cfg: &Config,
         app: &gtk::Application,
         dbus: mpsc::Sender<DbusCommand>,
+        ui: async_channel::Sender<UiEvent>,
         shared: Arc<SharedState>,
     ) -> Rc<Self> {
         let win = gtk::Window::new();
@@ -111,7 +111,11 @@ impl ControlCenter {
         win.init_layer_shell();
         win.set_layer(Layer::Overlay);
         win.set_anchor(Edge::Right, true);
-        win.set_margin(Edge::Right, 10);
+        win.set_anchor(Edge::Top, true);
+        win.set_anchor(Edge::Bottom, true);
+        win.set_margin(Edge::Top, 8);
+        win.set_margin(Edge::Bottom, 8);
+        win.set_margin(Edge::Right, 8);
         win.set_keyboard_mode(KeyboardMode::OnDemand);
 
         let root = gtk::Box::new(gtk::Orientation::Vertical, 8);
@@ -126,27 +130,13 @@ impl ControlCenter {
         scroll.set_vexpand(true);
         scroll.set_hscrollbar_policy(gtk::PolicyType::Never);
         scroll.set_policy(gtk::PolicyType::Automatic, gtk::PolicyType::Automatic);
-        let list_box = gtk::ListBox::new();
-        list_box.set_selection_mode(gtk::SelectionMode::None);
-        list_box.add_css_class("cc-list");
-        scroll.set_child(Some(&list_box));
-
-        let placeholder = gtk::Label::new(None);
-        placeholder.set_vexpand(true);
-        placeholder.set_valign(gtk::Align::Center);
-        placeholder.add_css_class("cc-empty");
-
-        let count_label = gtk::Label::new(None);
-        count_label.add_css_class("cc-count");
 
         let this = Rc::new(Self {
             win,
             root,
-            list_box,
-            placeholder,
-            count_label,
             store: RefCell::new(Store::default()),
             dbus,
+            ui,
             shared,
             cfg: RefCell::new(cfg.clone()),
             mpris_box: RefCell::new(None),
@@ -166,6 +156,8 @@ impl ControlCenter {
 
         // Dev shortcut: show the control center on startup for screenshots.
         if std::env::var_os("YFITON_SHOW_CC").is_some_and(|v| v == "1") {
+            // Pre-loop startup shortcut: no events can be processed yet, so
+            // set state directly (no popups exist to hide either).
             this.shared
                 .control_center_visible
                 .store(true, Ordering::Relaxed);
@@ -178,25 +170,31 @@ impl ControlCenter {
 
     pub fn reload_config(self: &Rc<Self>, cfg: &Config) {
         *self.cfg.borrow_mut() = cfg.clone();
-        self.placeholder.set_text(&cfg.text_empty);
         self.rebuild_widgets();
-        self.rebuild_list();
     }
 
     /// Toggle CC visibility (wired to the control API).
     pub fn toggle(self: &Rc<Self>) {
-        if self.win.get_visible() {
-            self.win.set_visible(false);
-            // connect_hide updates the shared flag.
-        } else {
+        let visible = !self.win.get_visible();
+        self.set_visibility(visible);
+    }
+
+    /// Set CC visibility; notifies the daemon layer so popups hide while
+    /// the control center is open (swaync parity).
+    pub fn set_visibility(self: &Rc<Self>, visible: bool) {
+        let _ = self.ui.send_blocking(UiEvent::CcVisibility { visible });
+        if visible {
             self.shared
                 .control_center_visible
                 .store(true, Ordering::Relaxed);
             self.win.present();
+        } else {
+            self.win.set_visible(false);
         }
     }
 
     pub fn handle_event(self: &Rc<Self>, ev: &UiEvent) {
+        let mut needs_rebuild = false;
         match ev {
             UiEvent::Notify {
                 param,
@@ -210,17 +208,16 @@ impl ControlCenter {
                 }
                 if *cc_add {
                     store.insert(param.clone());
+                    needs_rebuild = true;
                 }
-                drop(store);
-                self.rebuild_list();
             }
             UiEvent::Close { id } => {
                 self.store.borrow_mut().remove(*id);
-                self.rebuild_list();
+                needs_rebuild = true;
             }
             UiEvent::CloseAll => {
                 self.store.borrow_mut().clear();
-                self.rebuild_list();
+                needs_rebuild = true;
             }
             UiEvent::RemoveFloating { .. } => {}
             UiEvent::CcVisibility { visible } => {
@@ -246,6 +243,9 @@ impl ControlCenter {
                     });
                 }
             }
+        }
+        if needs_rebuild {
+            self.rebuild_widgets();
         }
     }
 
@@ -287,12 +287,11 @@ impl ControlCenter {
             _ => "Notifications".to_string(),
         };
         let header = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+        header.add_css_class("widget-title");
         let title = gtk::Label::new(Some(&format));
-        title.add_css_class("cc-title");
         title.set_hexpand(true);
         title.set_halign(gtk::Align::Start);
         header.append(&title);
-        header.append(&self.count_label.clone());
         header.append(&self.build_dnd_switch());
         header.append(&self.build_clear_button());
         header.upcast()
@@ -304,6 +303,7 @@ impl ControlCenter {
             _ => None,
         };
         let row = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+        row.add_css_class("widget-dnd");
         if let Some(text) = text {
             let label = gtk::Label::new(Some(&text));
             label.set_hexpand(true);
@@ -338,20 +338,28 @@ impl ControlCenter {
     }
 
     fn build_notifications(self: &Rc<Self>) -> gtk::Widget {
-        let wrap = gtk::Box::new(gtk::Orientation::Vertical, 0);
-        let scroll = self.list_box.parent().and_downcast::<gtk::ScrolledWindow>();
-        match scroll {
-            Some(s) => wrap.append(&s),
-            None => {
-                let scroll = gtk::ScrolledWindow::new();
-                scroll.set_vexpand(true);
-                scroll.set_hscrollbar_policy(gtk::PolicyType::Never);
-                scroll.set_policy(gtk::PolicyType::Automatic, gtk::PolicyType::Automatic);
-                scroll.set_child(Some(&self.list_box));
-                wrap.append(&scroll);
-            }
+        let scroll = gtk::ScrolledWindow::new();
+        scroll.set_vexpand(true);
+        scroll.set_hscrollbar_policy(gtk::PolicyType::Never);
+        scroll.set_policy(gtk::PolicyType::Automatic, gtk::PolicyType::Automatic);
+        let list_box = gtk::ListBox::new();
+        list_box.set_selection_mode(gtk::SelectionMode::None);
+        list_box.add_css_class("cc-list");
+        let (rows, _count, empty) = self.build_list_rows();
+        for w in rows {
+            list_box.append(&w);
         }
-        wrap.append(&self.placeholder.clone());
+        scroll.set_child(Some(&list_box));
+
+        let wrap = gtk::Box::new(gtk::Orientation::Vertical, 0);
+        wrap.append(&scroll);
+        if empty {
+            let placeholder = gtk::Label::new(Some(&self.cfg.borrow().text_empty));
+            placeholder.set_vexpand(true);
+            placeholder.set_valign(gtk::Align::Center);
+            placeholder.add_css_class("widget-label");
+            wrap.append(&placeholder);
+        }
         wrap.upcast()
     }
 
@@ -364,10 +372,9 @@ impl ControlCenter {
             return None;
         };
         let row = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+        row.add_css_class("widget-label");
         if let Some(text) = text {
             let label = gtk::Label::new(Some(text));
-            label.set_hexpand(true);
-            label.set_halign(gtk::Align::Start);
             row.append(&label);
         }
         if clear_all_button.unwrap_or(false) {
@@ -392,7 +399,6 @@ impl ControlCenter {
 
     fn build_calendar(self: &Rc<Self>) -> gtk::Widget {
         let cal = gtk::Calendar::new();
-        cal.add_css_class("cc-calendar");
         cal.upcast()
     }
 
@@ -421,7 +427,7 @@ impl ControlCenter {
         };
         let label = gtk::Label::new(Some(text.as_deref().unwrap_or("Inhibitors")));
         label.set_halign(gtk::Align::Start);
-        label.add_css_class("cc-inhibitors");
+        label.add_css_class("widget-inhibitors");
         Some(label.upcast())
     }
 
@@ -515,60 +521,54 @@ impl ControlCenter {
         }
     }
 
-    /// Rebuild of the grouped notification list; simple and always consistent.
-    fn rebuild_list(self: &Rc<Self>) {
-        let mut row = self.list_box.first_child();
-        while let Some(r) = row {
-            row = r.next_sibling();
-            self.list_box.remove(&r);
-        }
-
-        let store = self.store.borrow();
-        let groups = store.groups();
-        let count = store.len();
-        self.count_label.set_text(&if count == 0 {
-            String::new()
-        } else {
-            count.to_string()
-        });
-        self.placeholder.set_visible(groups.is_empty());
-
-        for (_name_id, items) in &groups {
-            if items.len() == 1 {
-                let p = items[0];
-                let dbus = self.dbus.clone();
-                self.list_box.append(&history_row(p, &dbus, p.applied_id));
-            } else {
-                // Grouped expander (swaync's ExpandableGroup)
-                let expander = gtk::Expander::new(Some(&format!(
-                    "{}  ({})",
-                    items[0].display_name,
-                    items.len()
-                )));
-                expander.set_expanded(false);
-                expander.add_css_class("cc-group");
-                let inner = gtk::ListBox::new();
-                inner.set_selection_mode(gtk::SelectionMode::None);
-                for p in items {
+    /// Build the grouped notification rows from the store.
+    fn build_list_rows(self: &Rc<Self>) -> (Vec<gtk::Widget>, usize, bool) {
+        // Build all row widgets while the store borrow is alive.
+        let (rows, count, empty): (Vec<gtk::Widget>, usize, bool) = {
+            let store = self.store.borrow();
+            let groups = store.groups();
+            let mut rows = Vec::new();
+            for (_name_id, items) in &groups {
+                if items.len() == 1 {
+                    let p = items[0];
                     let dbus = self.dbus.clone();
-                    inner.append(&history_row(p, &dbus, p.applied_id));
+                    rows.push(history_row(p, &dbus, p.applied_id));
+                } else {
+                    // Grouped expander (swaync's ExpandableGroup)
+                    let expander = gtk::Expander::new(Some(&format!(
+                        "{}  ({})",
+                        items[0].display_name,
+                        items.len()
+                    )));
+                    expander.set_expanded(false);
+                    expander.add_css_class("notification-group");
+                    let inner = gtk::ListBox::new();
+                    inner.set_selection_mode(gtk::SelectionMode::None);
+                    for p in items {
+                        let dbus = self.dbus.clone();
+                        inner.append(&history_row(p, &dbus, p.applied_id));
+                    }
+                    expander.set_child(Some(&inner));
+                    rows.push(expander.upcast());
                 }
-                expander.set_child(Some(&inner));
-                self.list_box.append(&expander);
             }
-        }
+            (rows, groups.len(), groups.is_empty())
+        };
+        (rows, count, empty)
     }
 }
 
 /// Grid of exec buttons (buttons-grid / menubar parity).
 fn buttons_grid(buttons: &[ButtonDef]) -> gtk::Widget {
-    let grid = gtk::Grid::new();
-    grid.set_row_spacing(6);
-    grid.set_column_spacing(6);
-    grid.add_css_class("cc-buttons");
-    for (i, b) in buttons.iter().enumerate() {
+    let wrap = gtk::Box::new(gtk::Orientation::Vertical, 0);
+    wrap.add_css_class("widget-buttons-grid");
+    let flow = gtk::FlowBox::new();
+    flow.set_max_children_per_line(4);
+    flow.set_min_children_per_line(3);
+    flow.set_selection_mode(gtk::SelectionMode::None);
+    flow.set_homogeneous(true);
+    for b in buttons {
         let btn = gtk::Button::with_label(&b.label);
-        btn.add_css_class("cc-button");
         let cmd = b.command.clone();
         btn.connect_clicked(move |_| spawn_sh(&cmd));
         let cmd_alt = b.command_alt.clone();
@@ -580,9 +580,10 @@ fn buttons_grid(buttons: &[ButtonDef]) -> gtk::Widget {
             }
         });
         btn.add_controller(gesture);
-        grid.attach(&btn, (i % 4) as i32, (i / 4) as i32, 1, 1);
+        flow.append(&btn);
     }
-    grid.upcast()
+    wrap.append(&flow);
+    wrap.upcast()
 }
 
 fn spawn_sh(command: &str) {
@@ -616,7 +617,8 @@ fn backlight_status() -> Option<(String, u32, u32)> {
 /// One MPRIS player card: art, identity/title/artist, transport buttons.
 fn mpris_row(p: &PlayerInfo) -> gtk::Widget {
     let row = gtk::Box::new(gtk::Orientation::Vertical, 4);
-    row.add_css_class("cc-mpris-player");
+    row.add_css_class("widget-mpris-player");
+    row.add_css_class("widget-mpris");
 
     let top = gtk::Box::new(gtk::Orientation::Horizontal, 8);
     if let Some(art) = &p.art_path
@@ -624,12 +626,12 @@ fn mpris_row(p: &PlayerInfo) -> gtk::Widget {
     {
         let img = gtk::Image::from_paintable(Some(&texture));
         img.set_pixel_size(48);
-        img.add_css_class("cc-mpris-art");
+        img.add_css_class("widget-mpris-album-art");
         top.append(&img);
     }
     let titles = gtk::Box::new(gtk::Orientation::Vertical, 2);
     let identity = gtk::Label::new(Some(&p.identity));
-    identity.add_css_class("noti-app-name");
+    identity.add_css_class("widget-mpris-subtitle");
     identity.set_xalign(0.0);
     let mut markup = String::new();
     if !p.title.is_empty() {
@@ -682,28 +684,44 @@ fn mpris_row(p: &PlayerInfo) -> gtk::Widget {
 
 /// One compact history row: title, summary, time, close button.
 fn history_row(p: &NotifyParams, dbus: &mpsc::Sender<DbusCommand>, id: u32) -> gtk::Widget {
+    let background = gtk::Box::new(gtk::Orientation::Vertical, 0);
+    background.add_css_class("notification-background");
     let row = gtk::Box::new(gtk::Orientation::Vertical, 2);
-    row.add_css_class("cc-notification");
-    row.set_margin_top(4);
-    row.set_margin_bottom(4);
+    row.add_css_class("notification");
+    row.add_css_class(p.urgency.css_class());
+    let content = gtk::Box::new(gtk::Orientation::Vertical, 2);
+    content.add_css_class("notification-content");
+    background.append(&row);
+    row.append(&content);
 
     let top = gtk::Box::new(gtk::Orientation::Horizontal, 6);
-    let app = gtk::Label::new(Some(&p.display_name));
-    app.add_css_class("noti-app-name");
-    app.set_hexpand(true);
-    app.set_halign(gtk::Align::Start);
-    app.set_ellipsize(pango::EllipsizeMode::End);
-    top.append(&app);
+    let summary = gtk::Label::new(None);
+    summary.add_css_class("summary");
+    summary.set_xalign(0.0);
+    summary.set_wrap(true);
+    summary.set_hexpand(true);
+    summary.set_markup(&crate::notification_window::markup_or_plain(&p.summary));
+    top.append(&summary);
 
-    let time = glib::DateTime::from_unix_local(p.time)
-        .and_then(|t| t.format("%H:%M").map(|s| s.to_string()))
-        .unwrap_or_default();
+    let now = glib::DateTime::now_local()
+        .map(|t| t.to_unix().saturating_sub(p.time))
+        .unwrap_or(3600);
+    let time = if now < 60 {
+        "Now".to_string()
+    } else {
+        glib::DateTime::from_unix_local(p.time)
+            .and_then(|t| t.format("%H:%M").map(|s| s.to_string()))
+            .unwrap_or_default()
+    };
     let time_lbl = gtk::Label::new(Some(&time));
-    time_lbl.add_css_class("cc-time");
+    time_lbl.add_css_class("time");
+    time_lbl.set_valign(gtk::Align::Start);
     top.append(&time_lbl);
 
     let close = gtk::Button::with_label("✕");
-    close.add_css_class("noti-close");
+    close.add_css_class("close-button");
+    close.set_valign(gtk::Align::Start);
+    close.set_visible(false);
     let dbus_tx = dbus.clone();
     close.connect_clicked(move |_| {
         let _ = dbus_tx.send(DbusCommand::Dismiss {
@@ -712,27 +730,28 @@ fn history_row(p: &NotifyParams, dbus: &mpsc::Sender<DbusCommand>, id: u32) -> g
         });
     });
     top.append(&close);
-    row.append(&top);
-
-    let summary = gtk::Label::new(None);
-    summary.add_css_class("noti-summary");
-    summary.set_xalign(0.0);
-    summary.set_wrap(true);
-    summary.set_markup(&crate::notification_window::markup_or_plain(&p.summary));
-    row.append(&summary);
+    content.append(&top);
 
     if !p.body.is_empty() {
         let body = gtk::Label::new(None);
-        body.add_css_class("noti-body");
+        body.add_css_class("body");
         body.set_xalign(0.0);
         body.set_wrap(true);
         body.set_lines(2);
         body.set_ellipsize(pango::EllipsizeMode::End);
         body.set_markup(&crate::notification_window::markup_or_plain(&p.body));
-        row.append(&body);
+        content.append(&body);
     }
 
-    row.upcast()
+    // reveal the close button while the pointer is over the row
+    let close_enter = close.clone();
+    let close_leave = close.clone();
+    let motion = gtk::EventControllerMotion::new();
+    motion.connect_enter(move |_, _, _| close_enter.set_visible(true));
+    motion.connect_leave(move |_| close_leave.set_visible(false));
+    background.add_controller(motion);
+
+    background.upcast()
 }
 
 /// Re-export for the scripting module's notify hook (unused yet by it,

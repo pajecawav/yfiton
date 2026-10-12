@@ -87,10 +87,16 @@ impl NotiArea {
             }
             UiEvent::RemoveFloating { id } => self.remove_card(*id),
             UiEvent::Close { id } => self.remove_card(*id),
-            UiEvent::CcVisibility { .. }
-            | UiEvent::ToggleCc
-            | UiEvent::ReloadConfig
-            | UiEvent::CloseLatest => {}
+            UiEvent::CcVisibility { visible } => {
+                // Control center open -> hide all popups (swaync parity).
+                if *visible {
+                    let ids: Vec<u32> = self.cards.borrow().keys().copied().collect();
+                    for id in ids {
+                        self.remove_card(id);
+                    }
+                }
+            }
+            UiEvent::ToggleCc | UiEvent::ReloadConfig | UiEvent::CloseLatest => {}
             UiEvent::CloseAll => {
                 let ids: Vec<u32> = self.cards.borrow().keys().copied().collect();
                 for id in ids {
@@ -110,7 +116,8 @@ impl NotiArea {
         revealer.set_transition_duration(200);
         revealer.set_child(Some(&card));
         revealer.set_reveal_child(false);
-        self.list.append(&revealer);
+        // swaync: newest popup on top
+        self.list.prepend(&revealer);
         self.win.set_visible(true);
         revealer.set_reveal_child(true);
         let root = revealer.upcast::<gtk::Widget>();
@@ -276,10 +283,21 @@ fn build_card(
     cfg: &Config,
     activation: Option<&Rc<XdgActivation>>,
 ) -> gtk::Widget {
+    // swaync-compatible structure and class names so user themes apply:
+    // .notification-background > .notification(.critical/.low/...) >
+    //   .notification-content > (.summary/.body/.time/.close-button/
+    //   .notification-action/progressbar)
+    let background = gtk::Box::new(gtk::Orientation::Vertical, 0);
+    background.add_css_class("notification-background");
+    background.set_size_request(cfg.notification_window_width - 20, -1);
+
     let card = gtk::Box::new(gtk::Orientation::Vertical, 6);
-    card.add_css_class("notification-card");
+    card.add_css_class("notification");
     card.add_css_class(param.urgency.css_class());
-    card.set_size_request(cfg.notification_window_width - 20, -1);
+
+    let content = gtk::Box::new(gtk::Orientation::Vertical, 6);
+    content.add_css_class("notification-content");
+    card.append(&content);
 
     // Header row: icon + titles
     let header = gtk::Box::new(gtk::Orientation::Horizontal, 10);
@@ -295,14 +313,10 @@ fn build_card(
     let titles = gtk::Box::new(gtk::Orientation::Vertical, 2);
     titles.set_valign(gtk::Align::Center);
     titles.set_hexpand(true);
-    let app = gtk::Label::new(Some(&param.display_name));
-    app.add_css_class("noti-app-name");
-    app.set_xalign(0.0);
-    app.set_ellipsize(pango::EllipsizeMode::End);
-    titles.append(&app);
+    // Note: swaync does not show the app name in popups (icon + summary only).
 
     let summary = gtk::Label::new(None);
-    summary.add_css_class("noti-summary");
+    summary.add_css_class("summary");
     summary.set_xalign(0.0);
     summary.set_wrap(true);
     summary.set_markup(&markup_or_plain(&param.summary));
@@ -316,7 +330,7 @@ fn build_card(
                 match segment {
                     Segment::Text(text) => {
                         let label = gtk::Label::new(None);
-                        label.add_css_class("noti-body");
+                        label.add_css_class("body");
                         label.set_xalign(0.0);
                         label.set_wrap(true);
                         label.set_markup(&markup_or_plain(text));
@@ -342,7 +356,7 @@ fn build_card(
             }
         } else {
             let body = gtk::Label::new(None);
-            body.add_css_class("noti-body");
+            body.add_css_class("body");
             body.set_xalign(0.0);
             body.set_wrap(true);
             body.set_markup(&markup_or_plain(&param.body));
@@ -351,13 +365,20 @@ fn build_card(
     }
     header.append(&titles);
 
-    // Close button
+    // Close button: hidden until the pointer enters the card (swaync parity)
+    let content_for_motion = content.clone();
     {
         let close = gtk::Button::with_label("✕");
-        close.add_css_class("noti-close");
+        close.add_css_class("close-button");
         close.set_valign(gtk::Align::Start);
         close.set_halign(gtk::Align::End);
-        close.set_hexpand(true);
+        close.set_visible(false);
+        let close_enter = close.clone();
+        let close_leave = close.clone();
+        let motion = gtk::EventControllerMotion::new();
+        motion.connect_enter(move |_, _, _| close_enter.set_visible(true));
+        motion.connect_leave(move |_| close_leave.set_visible(false));
+        content_for_motion.add_controller(motion);
         let id = param.applied_id;
         let dbus_tx = dbus.clone();
         close.connect_clicked(move |_| {
@@ -368,14 +389,13 @@ fn build_card(
         });
         header.append(&close);
     }
-    card.append(&header);
+    content.append(&header);
 
     // Progress value (synchronous notifications like volume)
     if let Some(value) = param.value {
         let progress = gtk::ProgressBar::new();
         progress.set_fraction(f64::from(value) / 100.0);
-        progress.add_css_class("noti-progress");
-        card.append(&progress);
+        content.append(&progress);
     }
 
     // Inline reply entry
@@ -401,7 +421,7 @@ fn build_card(
         });
         row.append(&entry);
         row.append(&send);
-        card.append(&row);
+        content.append(&row);
     }
 
     // Action buttons
@@ -410,7 +430,7 @@ fn build_card(
         actions.set_homogeneous(true);
         for action in &param.actions {
             let btn = gtk::Button::with_label(&action.text);
-            btn.add_css_class("noti-action");
+            btn.add_css_class("notification-action");
             let key = action.identifier.clone();
             let dbus_tx = dbus.clone();
             let act = activation.cloned();
@@ -420,7 +440,7 @@ fn build_card(
             });
             actions.append(&btn);
         }
-        card.append(&actions);
+        content.append(&actions);
     }
 
     // Default action on card click
@@ -448,10 +468,11 @@ fn build_card(
                 });
             }
         });
-        card.add_controller(swipe);
+        background.add_controller(swipe);
     }
 
-    card.upcast()
+    background.append(&card);
+    background.upcast()
 }
 
 #[cfg(test)]

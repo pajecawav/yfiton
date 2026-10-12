@@ -43,7 +43,7 @@ pub fn run() {
             eprintln!("yfiton: xdg-activation-v1 unavailable, tokens disabled");
         }
         let noti = NotiArea::new(cmd_tx.clone(), &cfg, gtk_app, activation);
-        let cc = ControlCenter::new(&cfg, gtk_app, cmd_tx.clone(), shared.clone());
+        let cc = ControlCenter::new(&cfg, gtk_app, cmd_tx.clone(), ui_tx.clone(), shared.clone());
 
         // PulseAudio volume watcher -> CC widget
         let (vol_tx, vol_rx) = async_channel::unbounded::<crate::volume::VolumeEvent>();
@@ -89,13 +89,22 @@ pub fn run() {
 
 fn load_css() {
     use gtk4::gdk;
-    let provider = gtk::CssProvider::new();
-    provider.load_from_string(include_str!("style.css"));
     if let Some(display) = gdk::Display::default() {
-        gtk::style_context_add_provider_for_display(
-            &display,
-            &provider,
+        let add = |css: &str, priority: u32| {
+            let provider = gtk::CssProvider::new();
+            provider.load_from_string(css);
+            gtk::style_context_add_provider_for_display(&display, &provider, priority);
+        };
+        // Built-in default theme first...
+        add(
+            include_str!("style.css"),
             gtk::STYLE_PROVIDER_PRIORITY_APPLICATION,
         );
+        // ...then the user's swaync-compatible override.
+        if let Ok(css) = std::fs::read_to_string(config::css_path())
+            && !css.trim().is_empty()
+        {
+            add(&css, gtk::STYLE_PROVIDER_PRIORITY_APPLICATION);
+        }
     }
 }

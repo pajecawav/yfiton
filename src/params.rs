@@ -25,10 +25,11 @@ impl Urgency {
     }
 
     pub fn css_class(&self) -> &'static str {
+        // swaync-compatible urgency class names (user themes target these)
         match self {
-            Urgency::Low => "notification-low",
-            Urgency::Normal => "notification-normal",
-            Urgency::Critical => "notification-critical",
+            Urgency::Low => "low",
+            Urgency::Normal => "normal",
+            Urgency::Critical => "critical",
         }
     }
 }

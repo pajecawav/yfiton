@@ -159,6 +159,10 @@ pub fn config_path() -> PathBuf {
     base.join("yfiton").join("config.json")
 }
 
+pub fn css_path() -> PathBuf {
+    config_path().parent().unwrap().join("style.css")
+}
+
 pub fn load() -> Config {
     let path = config_path();
     match std::fs::read_to_string(&path) {
