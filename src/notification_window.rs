@@ -288,6 +288,7 @@ fn build_card(
     //   .notification-content > (.summary/.body/.time/.close-button/
     //   .notification-action/progressbar)
     let background = gtk::Box::new(gtk::Orientation::Vertical, 0);
+    background.add_css_class("notification-row");
     background.add_css_class("notification-background");
     background.set_size_request(cfg.notification_window_width - 20, -1);
 

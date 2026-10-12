@@ -685,6 +685,7 @@ fn mpris_row(p: &PlayerInfo) -> gtk::Widget {
 /// One compact history row: title, summary, time, close button.
 fn history_row(p: &NotifyParams, dbus: &mpsc::Sender<DbusCommand>, id: u32) -> gtk::Widget {
     let background = gtk::Box::new(gtk::Orientation::Vertical, 0);
+    background.add_css_class("notification-row");
     background.add_css_class("notification-background");
     let row = gtk::Box::new(gtk::Orientation::Vertical, 2);
     row.add_css_class("notification");

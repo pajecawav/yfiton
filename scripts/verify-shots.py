@@ -13,7 +13,7 @@ from PIL import Image
 BG = (30, 30, 46)  # #1e1e2e from the sway config
 
 
-def close(a, b, tol=12):
+def close(a, b, tol=4):
     return all(abs(x - y) <= tol for x, y in zip(a, b))
 
 

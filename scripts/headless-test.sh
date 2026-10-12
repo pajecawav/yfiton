@@ -42,8 +42,12 @@ export XDG_RUNTIME_DIR="\$T/xdg"
 # session bus sees no .service files, so stray daemons (xfce4-notifyd,
 # portals, ...) can never be auto-started to steal org.freedesktop.Notifications.
 mkdir -p "\$T/empty-data"
-export XDG_DATA_HOME="\$T/empty-data"
-export XDG_DATA_DIRS="\$T/empty-data"
+export XDG_DATA_HOME="$HOME/.local/share"
+export XDG_DATA_DIRS="/usr/local/share:/usr/share"
+# isolated config: theme the rig with the user's real swaync CSS
+export XDG_CONFIG_HOME="\$T/config"
+mkdir -p "\$T/config/yfiton"
+cp "$HOME/.config/swaync/style.css" "\$T/config/yfiton/style.css"
 export WLR_BACKENDS=headless
 export WLR_LIBINPUT_NO_DEVICES=1
 export NO_AT_BRIDGE=1
