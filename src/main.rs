@@ -6,6 +6,7 @@ mod control_center;
 mod dbus_server;
 mod desktop;
 mod icons;
+mod mpris;
 mod notification_window;
 mod params;
 mod scripts;

@@ -42,6 +42,16 @@ pub fn run() {
         let noti = NotiArea::new(cmd_tx.clone(), &cfg, gtk_app, activation);
         let cc = ControlCenter::new(&cfg, gtk_app, cmd_tx.clone(), shared.clone());
 
+        // MPRIS player watcher -> CC widget
+        let (mpris_tx, mpris_rx) = async_channel::unbounded::<crate::mpris::MprisEvent>();
+        crate::mpris::spawn(mpris_tx);
+        let cc_mpris = std::rc::Rc::clone(&cc);
+        glib::MainContext::default().spawn_local(async move {
+            while let Ok(crate::mpris::MprisEvent::Update(players)) = mpris_rx.recv().await {
+                cc_mpris.handle_mpris(&players);
+            }
+        });
+
         glib::MainContext::default().spawn_local(async move {
             while let Ok(ev) = ui_rx.recv().await {
                 if let UiEvent::Notify { param, .. } = &ev {

@@ -529,9 +529,6 @@ mod body_tests {
     #[test]
     fn malformed_tag_is_text() {
         let segs = parse_body_images("a <imagen src b");
-        assert_eq!(
-            segs,
-            vec![Segment::Text("a <imagen src b".into())]
-        );
+        assert_eq!(segs, vec![Segment::Text("a <imagen src b".into())]);
     }
 }

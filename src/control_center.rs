@@ -17,6 +17,7 @@ use gtk4_layer_shell::{Edge, KeyboardMode, Layer, LayerShell};
 
 use crate::config::{ButtonDef, Config, WidgetConfig};
 use crate::dbus_server::{CLOSED_DISMISSED, DbusCommand, SharedState, UiEvent};
+use crate::mpris::PlayerInfo;
 use crate::params::NotifyParams;
 use crate::scripts;
 
@@ -87,6 +88,7 @@ pub struct ControlCenter {
     dbus: mpsc::Sender<DbusCommand>,
     shared: Arc<SharedState>,
     cfg: RefCell<Config>,
+    mpris_box: RefCell<Option<gtk::Box>>,
 }
 
 impl ControlCenter {
@@ -142,6 +144,7 @@ impl ControlCenter {
             dbus,
             shared,
             cfg: RefCell::new(cfg.clone()),
+            mpris_box: RefCell::new(None),
         });
 
         let shared_hide = this.shared.clone();
@@ -255,6 +258,7 @@ impl ControlCenter {
                 "calendar" => Some(self.build_calendar()),
                 "backlight" => self.build_backlight(),
                 "inhibitors" => self.build_inhibitors(cfg.widget_config.get("inhibitors")),
+                "mpris" => Some(self.build_mpris()),
                 other => {
                     eprintln!("yfiton: unknown widget '{other}' skipped");
                     None
@@ -409,6 +413,31 @@ impl ControlCenter {
         Some(label.upcast())
     }
 
+    fn build_mpris(self: &Rc<Self>) -> gtk::Widget {
+        let box_ = gtk::Box::new(gtk::Orientation::Vertical, 6);
+        box_.add_css_class("cc-mpris");
+        *self.mpris_box.borrow_mut() = Some(box_.clone());
+        box_.upcast()
+    }
+
+    /// Replace the MPRIS widget content with a fresh player snapshot.
+    pub fn handle_mpris(self: &Rc<Self>, players: &[PlayerInfo]) {
+        let Some(container) = self.mpris_box.borrow().clone() else {
+            return;
+        };
+        let mut child = container.first_child();
+        while let Some(c) = child {
+            child = c.next_sibling();
+            container.remove(&c);
+        }
+        if players.is_empty() {
+            return;
+        }
+        for p in players {
+            container.append(&mpris_row(p));
+        }
+    }
+
     /// Rebuild of the grouped notification list; simple and always consistent.
     fn rebuild_list(self: &Rc<Self>) {
         let mut row = self.list_box.first_child();
@@ -505,6 +534,73 @@ fn backlight_status() -> Option<(String, u32, u32)> {
         .parse()
         .ok()?;
     Some((name, max, cur))
+}
+
+/// One MPRIS player card: art, identity/title/artist, transport buttons.
+fn mpris_row(p: &PlayerInfo) -> gtk::Widget {
+    let row = gtk::Box::new(gtk::Orientation::Vertical, 4);
+    row.add_css_class("cc-mpris-player");
+
+    let top = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+    if let Some(art) = &p.art_path
+        && let Ok(texture) = gtk4::gdk::Texture::from_file(&gtk::gio::File::for_path(art))
+    {
+        let img = gtk::Image::from_paintable(Some(&texture));
+        img.set_pixel_size(48);
+        img.add_css_class("cc-mpris-art");
+        top.append(&img);
+    }
+    let titles = gtk::Box::new(gtk::Orientation::Vertical, 2);
+    let identity = gtk::Label::new(Some(&p.identity));
+    identity.add_css_class("noti-app-name");
+    identity.set_xalign(0.0);
+    let mut markup = String::new();
+    if !p.title.is_empty() {
+        markup.push_str(&glib::markup_escape_text(&p.title));
+    }
+    if !p.artist.is_empty() {
+        if !markup.is_empty() {
+            markup.push('\n');
+        }
+        markup.push_str(&format!(
+            "<span size='smaller' opacity='0.8'>{}</span>",
+            glib::markup_escape_text(&p.artist)
+        ));
+    }
+    if markup.is_empty() {
+        markup = glib::markup_escape_text(&p.identity).to_string();
+    }
+    let track = gtk::Label::new(None);
+    track.set_markup(&markup);
+    track.set_xalign(0.0);
+    track.set_ellipsize(gtk4::pango::EllipsizeMode::End);
+    titles.append(&identity);
+    titles.append(&track);
+    top.append(&titles);
+    row.append(&top);
+
+    let controls = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+    controls.set_halign(gtk::Align::Center);
+    let mk = |label: &str, method: &'static str, enabled: bool, bus: &str| {
+        let btn = gtk::Button::with_label(label);
+        btn.set_sensitive(enabled);
+        let bus = bus.to_string();
+        btn.connect_clicked(move |_| {
+            crate::mpris::player_command(&bus, method);
+        });
+        btn
+    };
+    controls.append(&mk("⏮", "Previous", p.can_prev, &p.bus));
+    controls.append(&mk(
+        if p.playing { "⏸" } else { "▶" },
+        "PlayPause",
+        p.can_play_pause,
+        &p.bus,
+    ));
+    controls.append(&mk("⏭", "Next", p.can_next, &p.bus));
+    row.append(&controls);
+
+    row.upcast()
 }
 
 /// One compact history row: title, summary, time, close button.
