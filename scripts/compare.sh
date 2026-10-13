@@ -62,6 +62,8 @@ send_notifications() {
   notify-send -t 60000 -a 'Firefox' 'Download complete' 'report.pdf saved to ~/Downloads'
   notify-send -t 60000 -u critical -a 'Kernel' 'CRITICAL' 'Low disk space'
   notify-send -t 60000 -u low -a 'Cron' 'Backup' 'Backup finished successfully'
+  notify-send -t 60000 -a 'Firefox' 'Another download' 'second-firefox-card.png downloaded'
+  notify-send -t 60000 -a 'Firefox' 'Third download' 'third-firefox-card.png downloaded'
   sleep 1.2
 }
 

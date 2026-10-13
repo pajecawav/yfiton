@@ -3,7 +3,7 @@
 //! DnD toggle, Clear All, calendar, backlight, buttons and scripting hooks.
 
 use std::cell::RefCell;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
@@ -93,6 +93,7 @@ pub struct ControlCenter {
     volume_mute: RefCell<Option<gtk::ToggleButton>>,
     volume_label: RefCell<Option<gtk::Label>>,
     volume_state: RefCell<Option<crate::volume::VolumeState>>,
+    expanded_groups: RefCell<HashSet<String>>,
 }
 
 impl ControlCenter {
@@ -145,6 +146,7 @@ impl ControlCenter {
             volume_mute: RefCell::new(None),
             volume_label: RefCell::new(None),
             volume_state: RefCell::new(None),
+            expanded_groups: RefCell::new(HashSet::new()),
         });
 
         let shared_hide = this.shared.clone();
@@ -155,6 +157,17 @@ impl ControlCenter {
         });
 
         // Dev shortcut: show the control center on startup for screenshots.
+        let key = gtk::EventControllerKey::new();
+        let this_for_key = this.clone();
+        key.connect_key_pressed(move |_, keyval, _, _| {
+            if keyval == gtk::gdk::Key::Escape {
+                this_for_key.set_visibility(false);
+                return glib::Propagation::Stop;
+            }
+            glib::Propagation::Proceed
+        });
+        this.win.add_controller(key);
+
         if std::env::var_os("YFITON_SHOW_CC").is_some_and(|v| v == "1") {
             // Pre-loop startup shortcut: no events can be processed yet, so
             // set state directly (no popups exist to hide either).
@@ -187,9 +200,13 @@ impl ControlCenter {
             self.shared
                 .control_center_visible
                 .store(true, Ordering::Relaxed);
+            // Grab the keyboard so Escape always reaches us even when the
+            // panel was opened remotely (swaync does the same).
+            self.win.set_keyboard_mode(KeyboardMode::Exclusive);
             self.win.present();
         } else {
             self.win.set_visible(false);
+            self.win.set_keyboard_mode(KeyboardMode::OnDemand);
         }
     }
 
@@ -299,12 +316,14 @@ impl ControlCenter {
 
     fn build_dnd(self: &Rc<Self>, cfg: Option<&WidgetConfig>) -> Option<gtk::Widget> {
         let text = match cfg {
-            Some(WidgetConfig::Dnd { text }) => text.clone(),
-            _ => None,
+            Some(WidgetConfig::Dnd { text }) => {
+                text.clone().unwrap_or_else(|| "Do Not Disturb".to_string())
+            }
+            _ => "Do Not Disturb".to_string(),
         };
         let row = gtk::Box::new(gtk::Orientation::Horizontal, 8);
         row.add_css_class("widget-dnd");
-        if let Some(text) = text {
+        {
             let label = gtk::Label::new(Some(&text));
             label.set_hexpand(true);
             label.set_halign(gtk::Align::Start);
@@ -352,13 +371,17 @@ impl ControlCenter {
         scroll.set_child(Some(&list_box));
 
         let wrap = gtk::Box::new(gtk::Orientation::Vertical, 0);
-        wrap.append(&scroll);
         if empty {
+            // Centered placeholder instead of an empty scroller (swaync
+            // centers its "No Notifications" label).
             let placeholder = gtk::Label::new(Some(&self.cfg.borrow().text_empty));
             placeholder.set_vexpand(true);
             placeholder.set_valign(gtk::Align::Center);
+            placeholder.set_halign(gtk::Align::Center);
             placeholder.add_css_class("widget-label");
             wrap.append(&placeholder);
+        } else {
+            wrap.append(&scroll);
         }
         wrap.upcast()
     }
@@ -534,22 +557,48 @@ impl ControlCenter {
                     let dbus = self.dbus.clone();
                     rows.push(history_row(p, &dbus, p.applied_id));
                 } else {
-                    // Grouped expander (swaync's ExpandableGroup)
-                    let expander = gtk::Expander::new(Some(&format!(
-                        "{}  ({})",
-                        items[0].display_name,
-                        items.len()
-                    )));
-                    expander.set_expanded(false);
-                    expander.add_css_class("notification-group");
-                    let inner = gtk::ListBox::new();
-                    inner.set_selection_mode(gtk::SelectionMode::None);
-                    for p in items {
+                    // Grouped notifications as a stacked deck (swaync's
+                    // ExpandableGroup): the latest card with thin layers
+                    // peeking below; clicking the stack expands it.
+                    let key = _name_id.clone();
+                    let group = gtk::Box::new(gtk::Orientation::Vertical, 5);
+                    group.add_css_class("notification-group");
+                    let expanded = self.expanded_groups.borrow().contains(&key);
+                    if expanded {
+                        for p in items.iter() {
+                            let dbus = self.dbus.clone();
+                            group.append(&history_row(p, &dbus, p.applied_id));
+                        }
+                    } else {
+                        let p = items[0];
                         let dbus = self.dbus.clone();
-                        inner.append(&history_row(p, &dbus, p.applied_id));
+                        group.append(&history_row(p, &dbus, p.applied_id));
+                        for i in 0..(items.len() - 1).min(2) {
+                            // Geometry in code so it survives any user theme;
+                            // the theme paints the background via the class.
+                            let strip = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+                            strip.add_css_class("notification-background");
+                            strip.add_css_class("notification-stack-card");
+                            strip.set_height_request(9);
+                            let inset = if i == 0 { 28 } else { 52 };
+                            strip.set_margin_start(inset);
+                            strip.set_margin_end(inset);
+                            group.append(&strip);
+                        }
                     }
-                    expander.set_child(Some(&inner));
-                    rows.push(expander.upcast());
+                    let key_click = key;
+                    let this = self.clone();
+                    let click = gtk::GestureClick::new();
+                    click.connect_released(move |_, _, _, _| {
+                        let mut set = this.expanded_groups.borrow_mut();
+                        if !set.remove(&key_click) {
+                            set.insert(key_click.clone());
+                        }
+                        drop(set);
+                        this.rebuild_widgets();
+                    });
+                    group.add_controller(click);
+                    rows.push(group.upcast());
                 }
             }
             (rows, groups.len(), groups.is_empty())
@@ -722,7 +771,11 @@ fn history_row(p: &NotifyParams, dbus: &mpsc::Sender<DbusCommand>, id: u32) -> g
     let close = gtk::Button::with_label("✕");
     close.add_css_class("close-button");
     close.set_valign(gtk::Align::Start);
-    close.set_visible(false);
+    let close_rev = gtk::Revealer::new();
+    close_rev.set_transition_type(gtk::RevealerTransitionType::Crossfade);
+    close_rev.set_transition_duration(200);
+    close_rev.set_child(Some(&close));
+    close_rev.set_valign(gtk::Align::Start);
     let dbus_tx = dbus.clone();
     close.connect_clicked(move |_| {
         let _ = dbus_tx.send(DbusCommand::Dismiss {
@@ -730,7 +783,7 @@ fn history_row(p: &NotifyParams, dbus: &mpsc::Sender<DbusCommand>, id: u32) -> g
             reason: CLOSED_DISMISSED,
         });
     });
-    top.append(&close);
+    top.append(&close_rev);
     content.append(&top);
 
     if !p.body.is_empty() {
@@ -744,13 +797,49 @@ fn history_row(p: &NotifyParams, dbus: &mpsc::Sender<DbusCommand>, id: u32) -> g
         content.append(&body);
     }
 
-    // reveal the close button while the pointer is over the row
-    let close_enter = close.clone();
-    let close_leave = close.clone();
+    // crossfade the close button in/out with the pointer (swaync parity)
+    let close_enter = close_rev.clone();
+    let close_leave = close_rev.clone();
     let motion = gtk::EventControllerMotion::new();
-    motion.connect_enter(move |_, _, _| close_enter.set_visible(true));
-    motion.connect_leave(move |_| close_leave.set_visible(false));
+    motion.connect_enter(move |_, _, _| close_enter.set_reveal_child(true));
+    motion.connect_leave(move |_| close_leave.set_reveal_child(false));
     background.add_controller(motion);
+
+    // swipe-to-dismiss with the card following the pointer
+    {
+        let bg_drag = background.clone();
+        let drag = gtk::GestureDrag::new();
+        drag.connect_drag_update(move |_, dx, _| {
+            if dx > 0.0 {
+                bg_drag.set_margin_start(dx as i32);
+                bg_drag.set_margin_end(0);
+            } else {
+                bg_drag.set_margin_end((-dx) as i32);
+                bg_drag.set_margin_start(0);
+            }
+            bg_drag.set_opacity((1.0 - dx.abs() / 700.0).max(0.35));
+        });
+        let bg_end = background.clone();
+        let dbus_end = dbus.clone();
+        drag.connect_drag_end(move |_, dx, _| {
+            bg_end.set_margin_start(0);
+            bg_end.set_margin_end(0);
+            bg_end.set_opacity(1.0);
+            if dx.abs() > 100.0 {
+                let _ = dbus_end.send(DbusCommand::Dismiss {
+                    id,
+                    reason: CLOSED_DISMISSED,
+                });
+            }
+        });
+        background.add_controller(drag);
+    }
+
+    // Keep `.notification > *:last-child` on an actions container like
+    // swaync's DOM, so theme rules for action buttons don't bloat text.
+    let actions_stub = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+    actions_stub.add_css_class("notification-actions");
+    row.append(&actions_stub);
 
     background.upcast()
 }

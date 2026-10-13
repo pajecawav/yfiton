@@ -304,6 +304,10 @@ fn build_card(
     content.add_css_class("notification-content");
     card.append(&content);
 
+    // Set by the swipe gesture so a click release right after a drag does
+    // not trigger the default action.
+    let swipe_suppressed = std::rc::Rc::new(std::cell::Cell::new(false));
+
     // Header row: icon + titles
     let header = gtk::Box::new(gtk::Orientation::Horizontal, 10);
     let icon = gtk::Image::new();
@@ -370,20 +374,25 @@ fn build_card(
     }
     header.append(&titles);
 
-    // Close button: hidden until the pointer enters the card (swaync parity)
-    let content_for_motion = content.clone();
+    // Close button: crossfade-revealed while the pointer is over the card
+    // (swaync uses a GtkRevealer for exactly this)
+    let background_for_motion = background.clone();
     {
         let close = gtk::Button::with_label("✕");
         close.add_css_class("close-button");
         close.set_valign(gtk::Align::Start);
         close.set_halign(gtk::Align::End);
-        close.set_visible(false);
-        let close_enter = close.clone();
-        let close_leave = close.clone();
+        let close_rev = gtk::Revealer::new();
+        close_rev.set_transition_type(gtk::RevealerTransitionType::Crossfade);
+        close_rev.set_transition_duration(200);
+        close_rev.set_child(Some(&close));
+        close_rev.set_valign(gtk::Align::Start);
+        let close_enter = close_rev.clone();
+        let close_leave = close_rev.clone();
         let motion = gtk::EventControllerMotion::new();
-        motion.connect_enter(move |_, _, _| close_enter.set_visible(true));
-        motion.connect_leave(move |_| close_leave.set_visible(false));
-        content_for_motion.add_controller(motion);
+        motion.connect_enter(move |_, _, _| close_enter.set_reveal_child(true));
+        motion.connect_leave(move |_| close_leave.set_reveal_child(false));
+        background_for_motion.add_controller(motion);
         let id = param.applied_id;
         let dbus_tx = dbus.clone();
         close.connect_clicked(move |_| {
@@ -392,7 +401,7 @@ fn build_card(
                 reason: CLOSED_DISMISSED,
             });
         });
-        header.append(&close);
+        header.append(&close_rev);
     }
     content.append(&header);
 
@@ -431,7 +440,11 @@ fn build_card(
 
     // Action buttons
     if !param.actions.is_empty() {
+        // Actions live outside .notification-content as the LAST child of
+        // .notification (swaync DOM): themes target `> *:last-child > *`
+        // for action buttons; an empty box keeps text rows unbloated.
         let actions = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+        actions.add_css_class("notification-actions");
         actions.set_homogeneous(true);
         for action in &param.actions {
             let btn = gtk::Button::with_label(&action.text);
@@ -445,35 +458,81 @@ fn build_card(
             });
             actions.append(&btn);
         }
-        content.append(&actions);
+        card.append(&actions);
     }
 
     // Default action on card click
     if param.default_action.is_some() {
         let click = gtk::GestureClick::new();
+        let suppressed_click = swipe_suppressed.clone();
         let dbus_tx = dbus.clone();
         let act = activation.cloned();
         let param_clone = param.clone();
         click.connect_released(move |_, _, _, _| {
-            invoke_action(&dbus_tx, act.as_ref(), &param_clone, "default".to_string());
+            if !suppressed_click.get() {
+                invoke_action(&dbus_tx, act.as_ref(), &param_clone, "default".to_string());
+            }
+            suppressed_click.set(false);
         });
         card.add_controller(click);
     }
 
-    // Swipe-to-dismiss (horizontal drag past a threshold).
+    // Swipe-to-dismiss with the card following the pointer (swaync parity):
+    // past the threshold the card slides out of its revealer and is
+    // dismissed; otherwise it snaps back.
     {
-        let swipe = gtk::GestureDrag::new();
+        let drag = gtk::GestureDrag::new();
+        let card_drag = card.clone();
+        let bg_drag = background.clone();
+        let suppressed_upd = swipe_suppressed.clone();
+        let suppressed_end = swipe_suppressed.clone();
+        drag.connect_drag_update(move |_, dx, _| {
+            if dx.abs() > 8.0 {
+                suppressed_upd.set(true);
+            }
+            if dx > 0.0 {
+                card_drag.set_margin_start(dx as i32);
+                card_drag.set_margin_end(0);
+            } else {
+                card_drag.set_margin_end((-dx) as i32);
+                card_drag.set_margin_start(0);
+            }
+            bg_drag.set_opacity((1.0 - dx.abs() / 700.0).max(0.35));
+        });
         let id = param.applied_id;
         let dbus_tx = dbus.clone();
-        swipe.connect_drag_end(move |_, offset_x, _y| {
-            if offset_x.abs() > 80.0 {
-                let _ = dbus_tx.send(DbusCommand::Dismiss {
-                    id,
-                    reason: CLOSED_DISMISSED,
-                });
+        let bg_end = background.clone();
+        let card_end = card.clone();
+        drag.connect_drag_end(move |_, dx, _| {
+            card_end.set_margin_start(0);
+            card_end.set_margin_end(0);
+            bg_end.set_opacity(1.0);
+            if dx.abs() > 100.0 {
+                if let Some(rev) = bg_end
+                    .ancestor(gtk::Revealer::static_type())
+                    .and_downcast::<gtk::Revealer>()
+                {
+                    rev.set_transition_type(if dx > 0.0 {
+                        gtk::RevealerTransitionType::SlideRight
+                    } else {
+                        gtk::RevealerTransitionType::SlideLeft
+                    });
+                    rev.set_reveal_child(false);
+                }
+                let dbus_tx = dbus_tx.clone();
+                gtk4::glib::timeout_add_local_once(
+                    std::time::Duration::from_millis(230),
+                    move || {
+                        let _ = dbus_tx.send(DbusCommand::Dismiss {
+                            id,
+                            reason: CLOSED_DISMISSED,
+                        });
+                    },
+                );
             }
+            suppressed_end.set(false);
         });
-        background.add_controller(swipe);
+        background.add_controller(drag);
     }
 
     background.append(&card);
