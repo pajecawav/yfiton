@@ -65,7 +65,13 @@ impl NotiArea {
         win.set_default_size(cfg.notification_window_width, 1);
 
         win.init_layer_shell();
-        win.set_layer(Layer::Top);
+        win.set_layer(match cfg.notification_window_layer.as_str() {
+            "overlay" => Layer::Overlay,
+            "top" => Layer::Top,
+            "bottom" => Layer::Bottom,
+            "background" => Layer::Background,
+            _ => Layer::Overlay,
+        });
         win.set_anchor(Edge::Top, true);
         win.set_anchor(Edge::Right, true);
         win.set_margin(Edge::Top, 10);
@@ -345,6 +351,39 @@ pub(crate) fn markup_or_plain(s: &str) -> glib::GString {
 }
 
 /// Tooltip + accessible label for an icon-only close button.
+/// A 28x28 X glyph with a guaranteed natural size. GtkOverlay sizes its
+/// children by NATURAL size, so the button must carry a child whose natural
+/// size cannot be deflated by themes (`all: unset` deflated label-based
+/// buttons into narrow pills).
+#[allow(deprecated)] // style_context().lookup_color: no 4.10 replacement for themed colors
+pub(crate) fn close_glyph() -> gtk::DrawingArea {
+    let area = gtk::DrawingArea::new();
+    area.set_content_width(28);
+    area.set_content_height(28);
+    // resolve the themed foreground BEFORE moving the area into the closure
+    let fg = area
+        .style_context()
+        .lookup_color("theme_fg_color")
+        .unwrap_or_else(|| gtk::gdk::RGBA::new(0.12, 0.12, 0.18, 1.0));
+    area.set_draw_func(move |_, cr, w, h| {
+        cr.set_source_rgba(
+            f64::from(fg.red()),
+            f64::from(fg.green()),
+            f64::from(fg.blue()),
+            f64::from(fg.alpha()),
+        );
+        cr.set_line_width(1.6);
+        cr.set_line_cap(gtk::cairo::LineCap::Round);
+        let pad = (w.min(h) as f64) * 0.32;
+        cr.move_to(pad, pad);
+        cr.line_to(w as f64 - pad, h as f64 - pad);
+        cr.move_to(w as f64 - pad, pad);
+        cr.line_to(pad, h as f64 - pad);
+        let _ = cr.stroke();
+    });
+    area
+}
+
 pub(crate) fn decorate_close_button(close: &gtk::Button) {
     close.set_tooltip_text(Some("Close notification"));
     close.update_property(&[gtk4::accessible::Property::Label("Close notification")]);
@@ -558,19 +597,11 @@ fn build_card(
         close.set_halign(gtk::Align::End);
         close.set_margin_top(6);
         close.set_margin_end(6);
-        close.set_opacity(0.0);
-        close.set_can_target(false);
-        // A 28x28 child pins the button's NATURAL size: GtkOverlay sizes
-        // overlay children by natural size and themes that reset padding
-        // (catppuccin: all:unset + margin:7px) would otherwise shrink the
-        // button into a narrow pill.
-        let square = gtk::Box::new(gtk::Orientation::Horizontal, 0);
-        square.set_size_request(28, 28);
-        let glyph = gtk::Label::new(Some("✕"));
-        glyph.set_valign(gtk::Align::Center);
-        glyph.set_halign(gtk::Align::Center);
-        square.append(&glyph);
-        close.set_child(Some(&square));
+        close.set_opacity(1.0);
+        close.set_can_target(true);
+        // The glyph's natural size cannot be deflated by themes (see
+        // close_glyph): GtkOverlay sizes this button by natural size.
+        close.set_child(Some(&close_glyph()));
         decorate_close_button(&close);
         // Crossfade is done with opacity (themes transition it); a Revealer
         // here kept getting stretched by the overlay no matter the alignment.

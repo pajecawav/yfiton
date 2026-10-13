@@ -119,6 +119,12 @@ pub struct Config {
     pub image_visibility: ImageVisibility,
     /// Control center width, px
     pub control_center_width: i32,
+    /// Control center shell layer: top (default), overlay, bottom,
+    /// background (swaync: control-center-layer)
+    pub control_center_layer: String,
+    /// Popup shell layer: overlay (default), top, bottom, background
+    /// (swaync: notification-window-layer)
+    pub notification_window_layer: String,
     /// Text shown when there are no notifications (swaync: text-empty)
     pub text_empty: String,
     /// Ordered widget names rendered in the control center.
@@ -139,6 +145,8 @@ impl Default for Config {
             notification_icon_size: 64,
             image_visibility: ImageVisibility::WhenAvailable,
             control_center_width: 426,
+            control_center_layer: "top".to_string(),
+            notification_window_layer: "overlay".to_string(),
             text_empty: "No Notifications".to_string(),
             widgets: vec![
                 "title".to_string(),

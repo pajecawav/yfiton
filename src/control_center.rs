@@ -117,7 +117,14 @@ impl ControlCenter {
         win.set_application(Some(app));
 
         win.init_layer_shell();
-        win.set_layer(Layer::Overlay);
+        // swaync defaults the CC to the "top" layer so fullscreen apps
+        // (flameshot selections, screenshot tools on "overlay") stay above.
+        win.set_layer(match cfg.control_center_layer.as_str() {
+            "overlay" => Layer::Overlay,
+            "bottom" => Layer::Bottom,
+            "background" => Layer::Background,
+            _ => Layer::Top,
+        });
         win.set_anchor(Edge::Right, true);
         win.set_anchor(Edge::Top, true);
         win.set_anchor(Edge::Bottom, true);
@@ -1077,14 +1084,8 @@ fn history_row(
     close.set_margin_end(6);
     close.set_opacity(0.0);
     close.set_can_target(false);
-    // natural size pinned by a 28x28 child (see popup close button)
-    let square = gtk::Box::new(gtk::Orientation::Horizontal, 0);
-    square.set_size_request(28, 28);
-    let glyph = gtk::Label::new(Some("✕"));
-    glyph.set_valign(gtk::Align::Center);
-    glyph.set_halign(gtk::Align::Center);
-    square.append(&glyph);
-    close.set_child(Some(&square));
+    // natural size pinned by the glyph child (see popup close button)
+    close.set_child(Some(&crate::notification_window::close_glyph()));
     decorate_close_button(&close);
     attach_close_reveal(&background, close.upcast_ref());
     let dbus_tx = dbus.clone();
