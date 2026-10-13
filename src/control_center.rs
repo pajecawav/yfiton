@@ -1085,8 +1085,8 @@ fn history_row(
     });
     close.set_valign(gtk::Align::Start);
     close.set_halign(gtk::Align::End);
-    close.set_margin_top(6);
-    close.set_margin_end(6);
+    close.set_margin_top(7);
+    close.set_margin_end(7);
     close.set_opacity(0.0);
     close.set_can_target(false);
 
