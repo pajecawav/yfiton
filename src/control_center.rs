@@ -1110,24 +1110,25 @@ fn history_row(
         default_action.add_controller(click);
     }
 
-    // Action buttons, same DOM position as popups (swaync parity).
-    if !p.actions.is_empty() {
-        let actions = gtk::Box::new(gtk::Orientation::Horizontal, 6);
-        actions.add_css_class("notification-actions");
-        actions.set_homogeneous(true);
-        for action in &p.actions {
-            let btn = gtk::Button::with_label(&action.text);
-            btn.add_css_class("notification-action");
-            let key = action.identifier.clone();
-            let dbus_act = dbus.clone();
-            let param_act = p.clone();
-            btn.connect_clicked(move |_| {
-                invoke_action(&dbus_act, None, &param_act, key.clone());
-            });
-            actions.append(&btn);
-        }
-        row.append(&actions);
+    // Action buttons container: ALWAYS the last child of .notification
+    // (swaync DOM). Themes target `> *:last-child > *` for action buttons;
+    // when a notification has no actions the empty container keeps those
+    // rules from inflating the content and the close button (the "pill").
+    let actions = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+    actions.add_css_class("notification-actions");
+    actions.set_homogeneous(true);
+    for action in &p.actions {
+        let btn = gtk::Button::with_label(&action.text);
+        btn.add_css_class("notification-action");
+        let key = action.identifier.clone();
+        let dbus_act = dbus.clone();
+        let param_act = p.clone();
+        btn.connect_clicked(move |_| {
+            invoke_action(&dbus_act, None, &param_act, key.clone());
+        });
+        actions.append(&btn);
     }
+    row.append(&actions);
 
     // swipe-to-dismiss with the card following the pointer; the inner row
     // moves (the themed background box keeps its theme margins) and its
