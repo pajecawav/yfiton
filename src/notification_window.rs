@@ -115,7 +115,10 @@ impl NotiArea {
                     }
                 }
             }
-            UiEvent::ToggleCc | UiEvent::ReloadConfig | UiEvent::CloseLatest | UiEvent::DndChanged { .. } => {}
+            UiEvent::ToggleCc
+            | UiEvent::ReloadConfig
+            | UiEvent::CloseLatest
+            | UiEvent::DndChanged { .. } => {}
             UiEvent::CloseAll => {
                 let ids: Vec<u32> = self.cards.borrow().keys().copied().collect();
                 for id in ids {
@@ -235,8 +238,8 @@ impl NotiArea {
         self.order.borrow_mut().retain(|&oid| oid != id);
         if let Some(card) = removed {
             if card.inline_reply {
-                *self.inline_reply_count.borrow_mut() =
-                    self.inline_reply_count.borrow().saturating_sub(1);
+                let mut count = self.inline_reply_count.borrow_mut();
+                *count = count.saturating_sub(1);
             }
             if let Some(timer) = card.timer {
                 timer.remove();
@@ -350,17 +353,17 @@ pub(crate) fn decorate_close_button(close: &gtk::Button) {
 /// Reveal a card's close button while the pointer hovers the card OR the
 /// button itself holds keyboard focus; clicks are only enabled while it is
 /// visible, so the hidden state can't swallow pointer events.
-pub(crate) fn attach_close_reveal(background: &gtk::Box, close_rev: &gtk::Revealer) {
+pub(crate) fn attach_close_reveal(background: &gtk::Box, close: &gtk::Widget) {
     // (pointer_over, keyboard_focus)
     let state = Rc::new(Cell::new((false, false)));
     let apply = {
         let state = state.clone();
-        let rev = close_rev.clone();
+        let btn = close.clone();
         move || {
             let (pointer, focus) = state.get();
             let on = pointer || focus;
-            rev.set_reveal_child(on);
-            rev.set_can_target(on);
+            btn.set_opacity(if on { 1.0 } else { 0.0 });
+            btn.set_can_target(on);
         }
     };
     let motion = gtk::EventControllerMotion::new();
@@ -401,7 +404,7 @@ pub(crate) fn attach_close_reveal(background: &gtk::Box, close_rev: &gtk::Reveal
             apply();
         });
     }
-    close_rev.add_controller(focus);
+    close.add_controller(focus);
 }
 
 /// Emit the spec signal sequence for an invoked action:
@@ -549,21 +552,29 @@ fn build_card(
     // square and ignores clicks while hidden.
     let background_for_motion = background.clone();
     {
-        let close = gtk::Button::with_label("✕");
+        let close = gtk::Button::new();
         close.add_css_class("close-button");
-        close.set_size_request(28, 28);
+        close.set_valign(gtk::Align::Start);
+        close.set_halign(gtk::Align::End);
+        close.set_margin_top(6);
+        close.set_margin_end(6);
+        close.set_opacity(0.0);
+        close.set_can_target(false);
+        // A 28x28 child pins the button's NATURAL size: GtkOverlay sizes
+        // overlay children by natural size and themes that reset padding
+        // (catppuccin: all:unset + margin:7px) would otherwise shrink the
+        // button into a narrow pill.
+        let square = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+        square.set_size_request(28, 28);
+        let glyph = gtk::Label::new(Some("✕"));
+        glyph.set_valign(gtk::Align::Center);
+        glyph.set_halign(gtk::Align::Center);
+        square.append(&glyph);
+        close.set_child(Some(&square));
         decorate_close_button(&close);
-        let close_rev = gtk::Revealer::new();
-        close_rev.set_transition_type(gtk::RevealerTransitionType::Crossfade);
-        close_rev.set_transition_duration(200);
-        close_rev.set_child(Some(&close));
-        close_rev.set_halign(gtk::Align::End);
-        close_rev.set_valign(gtk::Align::Start);
-        close_rev.set_margin_top(6);
-        close_rev.set_margin_end(6);
-        close_rev.set_reveal_child(false);
-        close_rev.set_can_target(false);
-        attach_close_reveal(&background_for_motion, &close_rev);
+        // Crossfade is done with opacity (themes transition it); a Revealer
+        // here kept getting stretched by the overlay no matter the alignment.
+        attach_close_reveal(&background_for_motion, close.upcast_ref());
         let id = param.applied_id;
         let dbus_tx = dbus.clone();
         close.connect_clicked(move |_| {
@@ -574,7 +585,7 @@ fn build_card(
         });
         let overlay = gtk::Overlay::new();
         overlay.set_child(Some(&default_action));
-        overlay.add_overlay(&close_rev);
+        overlay.add_overlay(&close);
         card.append(&overlay);
     }
     content.append(&header);
@@ -616,14 +627,14 @@ fn build_card(
         content.append(&row);
     }
 
-    // Action buttons
+    // Action buttons container: ALWAYS the last child of .notification
+    // (swaync DOM). Themes target `> *:last-child > *` for action buttons;
+    // keeping an empty container last stops those rules from inflating the
+    // content or the close button when there are no actions.
+    let actions = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+    actions.add_css_class("notification-actions");
+    actions.set_homogeneous(true);
     if !param.actions.is_empty() {
-        // Actions live outside .notification-content as the LAST child of
-        // .notification (swaync DOM): themes target `> *:last-child > *`
-        // for action buttons; an empty box keeps text rows unbloated.
-        let actions = gtk::Box::new(gtk::Orientation::Horizontal, 6);
-        actions.add_css_class("notification-actions");
-        actions.set_homogeneous(true);
         for action in &param.actions {
             let btn = gtk::Button::with_label(&action.text);
             btn.add_css_class("notification-action");
@@ -636,8 +647,8 @@ fn build_card(
             });
             actions.append(&btn);
         }
-        card.append(&actions);
     }
+    card.append(&actions);
 
     // Default action on text click (the default-action surface, not the
     // whole card: action buttons and the close button live outside it)

@@ -448,7 +448,8 @@ impl ControlCenter {
         let list_box = gtk::ListBox::new();
         list_box.set_selection_mode(gtk::SelectionMode::None);
         list_box.add_css_class("cc-list");
-        let (rows, _count, empty) = self.build_list_rows();        for w in rows {
+        let (rows, _count, empty) = self.build_list_rows();
+        for w in rows {
             list_box.append(&w);
         }
         scroll.set_child(Some(&list_box));
@@ -713,7 +714,8 @@ impl ControlCenter {
                     collapse.add_css_class("close-button");
                     collapse.set_size_request(28, 28);
                     collapse.set_tooltip_text(Some("Collapse group"));
-                    collapse.update_property(&[gtk4::accessible::Property::Label("Collapse group")]);
+                    collapse
+                        .update_property(&[gtk4::accessible::Property::Label("Collapse group")]);
                     header.append(&collapse);
                     let dismiss_all = gtk::Button::with_label("Clear");
                     dismiss_all.add_css_class("cc-group-clear");
@@ -1067,21 +1069,24 @@ fn history_row(
 
     // Close button overlays the card's top-right corner (swaync parity);
     // revealed on hover or keyboard focus.
-    let close = gtk::Button::with_label("✕");
+    let close = gtk::Button::new();
     close.add_css_class("close-button");
-    close.set_size_request(28, 28);
+    close.set_valign(gtk::Align::Start);
+    close.set_halign(gtk::Align::End);
+    close.set_margin_top(6);
+    close.set_margin_end(6);
+    close.set_opacity(0.0);
+    close.set_can_target(false);
+    // natural size pinned by a 28x28 child (see popup close button)
+    let square = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+    square.set_size_request(28, 28);
+    let glyph = gtk::Label::new(Some("✕"));
+    glyph.set_valign(gtk::Align::Center);
+    glyph.set_halign(gtk::Align::Center);
+    square.append(&glyph);
+    close.set_child(Some(&square));
     decorate_close_button(&close);
-    let close_rev = gtk::Revealer::new();
-    close_rev.set_transition_type(gtk::RevealerTransitionType::Crossfade);
-    close_rev.set_transition_duration(200);
-    close_rev.set_child(Some(&close));
-    close_rev.set_halign(gtk::Align::End);
-    close_rev.set_valign(gtk::Align::Start);
-    close_rev.set_margin_top(6);
-    close_rev.set_margin_end(6);
-    close_rev.set_reveal_child(false);
-    close_rev.set_can_target(false);
-    attach_close_reveal(&background, &close_rev);
+    attach_close_reveal(&background, close.upcast_ref());
     let dbus_tx = dbus.clone();
     close.connect_clicked(move |_| {
         let _ = dbus_tx.send(DbusCommand::Dismiss {
@@ -1094,7 +1099,7 @@ fn history_row(
     // time label (swaync parity)
     let overlay = gtk::Overlay::new();
     overlay.set_child(Some(&default_action));
-    overlay.add_overlay(&close_rev);
+    overlay.add_overlay(&close);
     row.append(&overlay);
 
     // Default action: clicking the text surface activates it (swaync CC
