@@ -10,6 +10,20 @@ use gtk4::prelude::*;
 use crate::config::ImageVisibility;
 use crate::params::{ImageData, NotifyParams};
 
+/// Put a themed symbolic icon on a button; fall back to a text glyph when
+/// the icon theme lacks it (headless rigs, minimal icon themes).
+pub fn button_icon(btn: &impl gtk4::prelude::IsA<gtk::Button>, icon: &str, fallback: &str) {
+    let b = btn.as_ref();
+    let has = gdk::Display::default()
+        .map(|d| gtk::IconTheme::for_display(&d).has_icon(icon))
+        .unwrap_or(false);
+    if has {
+        b.set_icon_name(icon);
+    } else {
+        b.set_label(fallback);
+    }
+}
+
 /// Convert spec image-data (pixbuf-style RGB/RGBA, non-premultiplied,
 /// rowstrided) into a GdkTexture. gdk MemoryFormat::R8G8B8A8_PREMULTIPLIED
 /// matches the pixbuf byte order, so we only premultiply and repack rows.

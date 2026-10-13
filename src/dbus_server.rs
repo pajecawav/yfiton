@@ -64,6 +64,9 @@ pub enum UiEvent {
     ReloadConfig,
     /// Close the most recent notification (control API).
     CloseLatest,
+    /// DND toggled through the control API while the UI is open; lets the
+    /// CC switches follow the state they didn't originate.
+    DndChanged { state: bool },
 }
 
 /// Commands the GTK main loop pushes to the D-Bus thread.
@@ -280,6 +283,7 @@ impl Control {
         let next = !self.shared.dnd.load(Ordering::Relaxed);
         self.shared.dnd.store(next, Ordering::Relaxed);
         crate::config::save_dnd(next);
+        let _ = self.ui.send_blocking(UiEvent::DndChanged { state: next });
         next
     }
 
@@ -287,6 +291,7 @@ impl Control {
     fn set_dnd(&self, state: bool) -> bool {
         self.shared.dnd.store(state, Ordering::Relaxed);
         crate::config::save_dnd(state);
+        let _ = self.ui.send_blocking(UiEvent::DndChanged { state });
         state
     }
 

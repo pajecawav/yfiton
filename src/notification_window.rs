@@ -2,8 +2,8 @@
 //! Card behavior ports swaync's notification.vala: urgency timeouts,
 //! actions, inline reply, progress value and dismissal semantics.
 
-use std::cell::RefCell;
-use std::collections::HashMap;
+use std::cell::{Cell, RefCell};
+use std::collections::{HashMap, VecDeque};
 use std::rc::Rc;
 use std::sync::mpsc;
 use std::time::Duration;
@@ -24,12 +24,25 @@ use crate::xdg_activation::XdgActivation;
 struct Card {
     root: gtk::Widget,
     timer: Option<glib::SourceId>,
+    /// The card carries an inline-reply entry (drives keyboard mode).
+    inline_reply: bool,
+    /// Transient semantics: never lives in the CC store, so it must not be
+    /// evicted from the popup stack by the visibility cap.
+    ignore_cc: bool,
 }
+
+/// Maximum simultaneously visible popup cards; the oldest non-transient
+/// card is hidden (it stays in the control center) beyond this.
+const MAX_SHOWN: usize = 5;
 
 pub struct NotiArea {
     win: gtk::Window,
     list: gtk::Box,
     cards: RefCell<HashMap<u32, Card>>,
+    /// Show order, newest first (for the MAX_SHOWN eviction policy).
+    order: RefCell<VecDeque<u32>>,
+    /// Live cards with an inline-reply entry (drives keyboard mode).
+    inline_reply_count: RefCell<usize>,
     dbus: mpsc::Sender<DbusCommand>,
     cfg: Config,
     activation: Option<Rc<XdgActivation>>,
@@ -68,6 +81,8 @@ impl NotiArea {
             win,
             list,
             cards: RefCell::new(HashMap::new()),
+            order: RefCell::new(VecDeque::new()),
+            inline_reply_count: RefCell::new(0),
             dbus,
             cfg: cfg.clone(),
             activation,
@@ -100,7 +115,7 @@ impl NotiArea {
                     }
                 }
             }
-            UiEvent::ToggleCc | UiEvent::ReloadConfig | UiEvent::CloseLatest => {}
+            UiEvent::ToggleCc | UiEvent::ReloadConfig | UiEvent::CloseLatest | UiEvent::DndChanged { .. } => {}
             UiEvent::CloseAll => {
                 let ids: Vec<u32> = self.cards.borrow().keys().copied().collect();
                 for id in ids {
@@ -112,6 +127,8 @@ impl NotiArea {
 
     fn show(self: &Rc<Self>, param: NotifyParams, _position: Option<u32>) {
         let id = param.applied_id;
+        let has_reply = param.inline_reply.is_some();
+        let ignore_cc = param.ignore_cc();
         let card = build_card(&param, &self.dbus, &self.cfg, self.activation.as_ref());
 
         // Slide-down reveal on appearance (animatedList-lite).
@@ -123,6 +140,13 @@ impl NotiArea {
         // swaync: newest popup on top
         self.list.prepend(&revealer);
         self.win.set_visible(true);
+
+        // swaync: keyboard mode ON_DEMAND while an inline-reply card is
+        // shown, so the reply entry can actually take input.
+        if has_reply {
+            *self.inline_reply_count.borrow_mut() += 1;
+        }
+        self.update_keyboard_mode();
         revealer.set_reveal_child(true);
         let root = revealer.upcast::<gtk::Widget>();
 
@@ -132,7 +156,6 @@ impl NotiArea {
         let timer = (ms > 0).then(|| {
             let area = Rc::downgrade(self);
             let dbus = self.dbus.clone();
-            let ignore_cc = param.ignore_cc();
             glib::timeout_add_local_once(Duration::from_millis(ms.into()), move || {
                 let Some(area) = area.upgrade() else { return };
                 // The once-source has fired and is destroyed; forget its id
@@ -154,7 +177,53 @@ impl NotiArea {
             })
         });
 
-        self.cards.borrow_mut().insert(id, Card { root, timer });
+        self.cards.borrow_mut().insert(
+            id,
+            Card {
+                root,
+                timer,
+                inline_reply: has_reply,
+                ignore_cc,
+            },
+        );
+        self.order.borrow_mut().push_front(id);
+        self.evict_over_capacity();
+    }
+
+    /// Hide the oldest non-transient popups beyond MAX_SHOWN. They stay in
+    /// the control center; transients are skipped (they own their own
+    /// expiry and would leak their live id if hidden early).
+    fn evict_over_capacity(self: &Rc<Self>) {
+        while self.order.borrow().len() > MAX_SHOWN {
+            let victim = self
+                .order
+                .borrow()
+                .iter()
+                .rev()
+                .find(|&&oid| {
+                    self.cards
+                        .borrow()
+                        .get(&oid)
+                        .map(|c| !c.ignore_cc)
+                        .unwrap_or(false)
+                })
+                .copied();
+            match victim {
+                Some(v) => self.remove_card(v),
+                None => break,
+            }
+        }
+    }
+
+    /// swaync parity: keyboard mode ON_DEMAND only while an inline-reply
+    /// card is on screen, NONE otherwise.
+    fn update_keyboard_mode(&self) {
+        let on = *self.inline_reply_count.borrow() > 0 && self.win.get_visible();
+        self.win.set_keyboard_mode(if on {
+            KeyboardMode::OnDemand
+        } else {
+            KeyboardMode::None
+        });
     }
 
     /// Remove a card and cancel its timer (no signal emitted). The card
@@ -163,7 +232,12 @@ impl NotiArea {
         // Take the card out in its own statement: an if-let scrutinee would
         // keep the RefCell mutably borrowed through the whole block.
         let removed = self.cards.borrow_mut().remove(&id);
+        self.order.borrow_mut().retain(|&oid| oid != id);
         if let Some(card) = removed {
+            if card.inline_reply {
+                *self.inline_reply_count.borrow_mut() =
+                    self.inline_reply_count.borrow().saturating_sub(1);
+            }
             if let Some(timer) = card.timer {
                 timer.remove();
             }
@@ -173,14 +247,21 @@ impl NotiArea {
             }
             let list = self.list.clone();
             let win = self.win.clone();
+            let area = Rc::downgrade(self);
             let root = card.root;
             gtk4::glib::timeout_add_local_once(std::time::Duration::from_millis(240), move || {
                 list.remove(&root);
+                // Re-evaluate keyboard mode after the slide-out; the weak
+                // reference keeps this ordered with the area's lifetime.
+                if let Some(area) = area.upgrade() {
+                    area.update_keyboard_mode();
+                }
                 if list.first_child().is_none() {
                     win.set_visible(false);
                 }
             });
         }
+        self.update_keyboard_mode();
     }
 }
 
@@ -260,10 +341,74 @@ pub(crate) fn markup_or_plain(s: &str) -> glib::GString {
     }
 }
 
+/// Tooltip + accessible label for an icon-only close button.
+pub(crate) fn decorate_close_button(close: &gtk::Button) {
+    close.set_tooltip_text(Some("Close notification"));
+    close.update_property(&[gtk4::accessible::Property::Label("Close notification")]);
+}
+
+/// Reveal a card's close button while the pointer hovers the card OR the
+/// button itself holds keyboard focus; clicks are only enabled while it is
+/// visible, so the hidden state can't swallow pointer events.
+pub(crate) fn attach_close_reveal(background: &gtk::Box, close_rev: &gtk::Revealer) {
+    // (pointer_over, keyboard_focus)
+    let state = Rc::new(Cell::new((false, false)));
+    let apply = {
+        let state = state.clone();
+        let rev = close_rev.clone();
+        move || {
+            let (pointer, focus) = state.get();
+            let on = pointer || focus;
+            rev.set_reveal_child(on);
+            rev.set_can_target(on);
+        }
+    };
+    let motion = gtk::EventControllerMotion::new();
+    {
+        let state = state.clone();
+        let apply = apply.clone();
+        motion.connect_enter(move |_, _, _| {
+            state.set((true, state.get().1));
+            apply();
+        });
+    }
+    {
+        let state = state.clone();
+        let apply = apply.clone();
+        motion.connect_leave(move |_| {
+            state.set((false, state.get().1));
+            apply();
+        });
+    }
+    background.add_controller(motion);
+
+    // Keyboard users can Tab to the (mapped, focusable) button even while
+    // it is visually hidden; focusing it reveals it.
+    let focus = gtk::EventControllerFocus::new();
+    {
+        let state = state.clone();
+        let apply = apply.clone();
+        focus.connect_enter(move |_| {
+            state.set((state.get().0, true));
+            apply();
+        });
+    }
+    {
+        let state = state.clone();
+        let apply = apply.clone();
+        focus.connect_leave(move |_| {
+            state.set((state.get().0, false));
+            apply();
+        });
+    }
+    close_rev.add_controller(focus);
+}
+
 /// Emit the spec signal sequence for an invoked action:
 /// ActivationToken (if the compositor provides xdg-activation) followed by
 /// ActionInvoked, then dismissal unless the notification is resident.
-fn invoke_action(
+/// Shared with the control center's history rows.
+pub(crate) fn invoke_action(
     dbus: &mpsc::Sender<DbusCommand>,
     activation: Option<&Rc<XdgActivation>>,
     param: &NotifyParams,
@@ -299,7 +444,8 @@ fn build_card(
 ) -> gtk::Widget {
     // swaync-compatible structure and class names so user themes apply:
     // .notification-background > .notification(.critical/.low/...) >
-    //   .notification-content > (.summary/.body/.time/.close-button/
+    //   .notification-default-action > .notification-content >
+    //   (.image/.text-box/.summary/.body/.time/.close-button/
     //   .notification-action/progressbar)
     let background = gtk::Box::new(gtk::Orientation::Vertical, 0);
     background.add_css_class("notification-row");
@@ -320,15 +466,18 @@ fn build_card(
     // Header row: icon + titles
     let header = gtk::Box::new(gtk::Orientation::Horizontal, 10);
     let icon = gtk::Image::new();
-    icon.add_css_class("noti-icon");
-    icon.set_pixel_size(cfg.notification_icon_size);
+    icon.add_css_class("image");
     icons::set_notification_image(&icon, param, cfg.image_visibility);
     if icon.storage_type() != gtk::ImageType::Empty {
         icon.set_pixel_size(cfg.notification_icon_size);
+        icon.set_valign(gtk::Align::Start);
         header.append(&icon);
     }
 
+    // swaync wraps the text labels in a .text-box container; community
+    // themes target `.text-box .summary` for typography.
     let titles = gtk::Box::new(gtk::Orientation::Vertical, 2);
+    titles.add_css_class("text-box");
     titles.set_valign(gtk::Align::Center);
     titles.set_hexpand(true);
     // Note: swaync does not show the app name in popups (icon + summary only).
@@ -337,6 +486,8 @@ fn build_card(
     summary.add_css_class("summary");
     summary.set_xalign(0.0);
     summary.set_wrap(true);
+    summary.set_lines(3);
+    summary.set_ellipsize(pango::EllipsizeMode::End);
     summary.set_markup(&markup_or_plain(&param.summary));
     titles.append(&summary);
 
@@ -351,6 +502,8 @@ fn build_card(
                         label.add_css_class("body");
                         label.set_xalign(0.0);
                         label.set_wrap(true);
+                        label.set_lines(6);
+                        label.set_ellipsize(pango::EllipsizeMode::End);
                         label.set_markup(&markup_or_plain(text));
                         titles.append(&label);
                     }
@@ -366,7 +519,7 @@ fn build_card(
                             pic.set_can_shrink(true);
                             pic.set_size_request(160, -1);
                             pic.set_height_request(90);
-                            pic.add_css_class("noti-body-image");
+                            pic.add_css_class("body-image");
                             titles.append(&pic);
                         }
                     }
@@ -377,20 +530,29 @@ fn build_card(
             body.add_css_class("body");
             body.set_xalign(0.0);
             body.set_wrap(true);
+            body.set_lines(10);
+            body.set_ellipsize(pango::EllipsizeMode::End);
             body.set_markup(&markup_or_plain(&param.body));
             titles.append(&body);
         }
     }
     header.append(&titles);
 
+    // The whole text surface is the default-action click target, like
+    // swaync's notification-default-action button.
+    let default_action = gtk::Box::new(gtk::Orientation::Vertical, 0);
+    default_action.add_css_class("notification-default-action");
+    default_action.append(&content);
+
     // Close button: overlays the top-right corner above the time label
-    // (swaync parity), crossfade-revealed while the pointer is over the
-    // card; it is square and ignores clicks while hidden.
+    // (swaync parity), crossfade-revealed on hover or keyboard focus; it is
+    // square and ignores clicks while hidden.
     let background_for_motion = background.clone();
     {
         let close = gtk::Button::with_label("✕");
         close.add_css_class("close-button");
         close.set_size_request(28, 28);
+        decorate_close_button(&close);
         let close_rev = gtk::Revealer::new();
         close_rev.set_transition_type(gtk::RevealerTransitionType::Crossfade);
         close_rev.set_transition_duration(200);
@@ -401,18 +563,7 @@ fn build_card(
         close_rev.set_margin_end(6);
         close_rev.set_reveal_child(false);
         close_rev.set_can_target(false);
-        let close_enter = close_rev.clone();
-        let close_leave = close_rev.clone();
-        let motion = gtk::EventControllerMotion::new();
-        motion.connect_enter(move |_, _, _| {
-            close_enter.set_reveal_child(true);
-            close_enter.set_can_target(true);
-        });
-        motion.connect_leave(move |_| {
-            close_leave.set_reveal_child(false);
-            close_leave.set_can_target(false);
-        });
-        background_for_motion.add_controller(motion);
+        attach_close_reveal(&background_for_motion, &close_rev);
         let id = param.applied_id;
         let dbus_tx = dbus.clone();
         close.connect_clicked(move |_| {
@@ -422,7 +573,7 @@ fn build_card(
             });
         });
         let overlay = gtk::Overlay::new();
-        overlay.set_child(Some(&content));
+        overlay.set_child(Some(&default_action));
         overlay.add_overlay(&close_rev);
         card.append(&overlay);
     }
@@ -438,10 +589,14 @@ fn build_card(
     // Inline reply entry
     if let Some(reply) = param.inline_reply.as_ref() {
         let row = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+        row.add_css_class("inline-reply");
         let entry = gtk::Entry::new();
+        entry.add_css_class("inline-reply-entry");
         entry.set_placeholder_text(param.inline_reply_placeholder.as_deref());
         entry.set_hexpand(true);
         let send = gtk::Button::with_label(&reply.text);
+        send.add_css_class("inline-reply-button");
+        send.set_tooltip_text(Some(&format!("Send reply to {}", param.display_name)));
         let id = param.applied_id;
         let dbus_tx = dbus.clone();
         let entry_clone = entry.clone();
@@ -484,7 +639,8 @@ fn build_card(
         card.append(&actions);
     }
 
-    // Default action on card click
+    // Default action on text click (the default-action surface, not the
+    // whole card: action buttons and the close button live outside it)
     if param.default_action.is_some() {
         let click = gtk::GestureClick::new();
         let suppressed_click = swipe_suppressed.clone();
@@ -497,7 +653,7 @@ fn build_card(
             }
             suppressed_click.set(false);
         });
-        card.add_controller(click);
+        default_action.add_controller(click);
     }
 
     // Swipe-to-dismiss with the card following the pointer (swaync parity):

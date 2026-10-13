@@ -568,3 +568,20 @@ notificationwindow, blankwindow {
 .notification-group-header {
   opacity: 0.8;
 }
+
+/* Collapsed group count badge (×N on the top card) */
+.notification-group-count {
+  font-size: 0.85rem;
+  opacity: 0.75;
+}
+
+/* Text (not glyph) dismiss-all button of an expanded group */
+.notification-group-header .cc-group-clear {
+  min-height: 28px;
+  padding: 0 10px;
+}
+
+/* Armed state of the 2-step Clear All */
+.cc-clear-armed {
+  background: rgba(255, 96, 96, 0.35);
+}
