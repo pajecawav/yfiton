@@ -19,7 +19,7 @@ use gtk4_layer_shell::{Edge, KeyboardMode, Layer, LayerShell};
 use crate::config::{ButtonDef, Config, WidgetConfig};
 use crate::dbus_server::{CLOSED_DISMISSED, DbusCommand, SharedState, UiEvent};
 use crate::mpris::PlayerInfo;
-use crate::notification_window::{attach_close_reveal, decorate_close_button, invoke_action};
+use crate::notification_window::{attach_close_reveal, close_button, invoke_action};
 use crate::params::NotifyParams;
 use crate::scripts;
 
@@ -1076,28 +1076,23 @@ fn history_row(
 
     // Close button overlays the card's top-right corner (swaync parity);
     // revealed on hover or keyboard focus.
-    let close = gtk::Button::new();
-    close.add_css_class("close-button");
+    let dbus_tx = dbus.clone();
+    let close = close_button(move || {
+        let _ = dbus_tx.send(DbusCommand::Dismiss {
+            id,
+            reason: CLOSED_DISMISSED,
+        });
+    });
     close.set_valign(gtk::Align::Start);
     close.set_halign(gtk::Align::End);
     close.set_margin_top(6);
     close.set_margin_end(6);
     close.set_opacity(0.0);
     close.set_can_target(false);
-    // natural size pinned by the glyph child (see popup close button)
-    close.set_child(Some(&crate::notification_window::close_glyph()));
-    decorate_close_button(&close);
-    attach_close_reveal(&background, close.upcast_ref());
-    let dbus_tx = dbus.clone();
-    close.connect_clicked(move |_| {
-        let _ = dbus_tx.send(DbusCommand::Dismiss {
-            id,
-            reason: CLOSED_DISMISSED,
-        });
-    });
 
     // the close button overlays the card's top-right corner, above the
-    // time label (swaync parity)
+    // time label (swaync parity); hover/focus reveal via the shared helper
+    attach_close_reveal(&background, close.upcast_ref());
     let overlay = gtk::Overlay::new();
     overlay.set_child(Some(&default_action));
     overlay.add_overlay(&close);

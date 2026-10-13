@@ -351,15 +351,20 @@ pub(crate) fn markup_or_plain(s: &str) -> glib::GString {
 }
 
 /// Tooltip + accessible label for an icon-only close button.
-/// A 28x28 X glyph with a guaranteed natural size. GtkOverlay sizes its
-/// children by NATURAL size, so the button must carry a child whose natural
-/// size cannot be deflated by themes (`all: unset` deflated label-based
-/// buttons into narrow pills).
+/// A themed close button that cannot be resized by themes: a DrawingArea
+/// with hard 28x28 natural size. GtkOverlay sizes its children by NATURAL
+/// size and themes resetting padding (`all: unset` + margins) deflated
+/// GtkButton-based pills; here the area IS the button: the theme paints its
+/// background/color through the .close-button class, we draw the glyph.
 #[allow(deprecated)] // style_context().lookup_color: no 4.10 replacement for themed colors
-pub(crate) fn close_glyph() -> gtk::DrawingArea {
+pub(crate) fn close_button(on_click: impl Fn() + 'static) -> gtk::DrawingArea {
     let area = gtk::DrawingArea::new();
+    area.add_css_class("close-button");
+    area.set_can_focus(true);
     area.set_content_width(28);
     area.set_content_height(28);
+    area.set_tooltip_text(Some("Close notification"));
+    area.update_property(&[gtk4::accessible::Property::Label("Close notification")]);
     // resolve the themed foreground BEFORE moving the area into the closure
     let fg = area
         .style_context()
@@ -381,12 +386,10 @@ pub(crate) fn close_glyph() -> gtk::DrawingArea {
         cr.line_to(pad, h as f64 - pad);
         let _ = cr.stroke();
     });
+    let click = gtk::GestureClick::new();
+    click.connect_released(move |_, _, _, _| on_click());
+    area.add_controller(click);
     area
-}
-
-pub(crate) fn decorate_close_button(close: &gtk::Button) {
-    close.set_tooltip_text(Some("Close notification"));
-    close.update_property(&[gtk4::accessible::Property::Label("Close notification")]);
 }
 
 /// Reveal a card's close button while the pointer hovers the card OR the
@@ -591,29 +594,23 @@ fn build_card(
     // square and ignores clicks while hidden.
     let background_for_motion = background.clone();
     {
-        let close = gtk::Button::new();
-        close.add_css_class("close-button");
-        close.set_valign(gtk::Align::Start);
-        close.set_halign(gtk::Align::End);
-        close.set_margin_top(6);
-        close.set_margin_end(6);
-        close.set_opacity(1.0);
-        close.set_can_target(true);
-        // The glyph's natural size cannot be deflated by themes (see
-        // close_glyph): GtkOverlay sizes this button by natural size.
-        close.set_child(Some(&close_glyph()));
-        decorate_close_button(&close);
-        // Crossfade is done with opacity (themes transition it); a Revealer
-        // here kept getting stretched by the overlay no matter the alignment.
-        attach_close_reveal(&background_for_motion, close.upcast_ref());
         let id = param.applied_id;
         let dbus_tx = dbus.clone();
-        close.connect_clicked(move |_| {
+        let close = close_button(move || {
             let _ = dbus_tx.send(DbusCommand::Dismiss {
                 id,
                 reason: CLOSED_DISMISSED,
             });
         });
+        close.set_valign(gtk::Align::Start);
+        close.set_halign(gtk::Align::End);
+        close.set_margin_top(6);
+        close.set_margin_end(6);
+        close.set_opacity(0.0);
+        close.set_can_target(false);
+        // Crossfade is done with opacity (themes transition it); a Revealer
+        // here kept getting stretched by the overlay no matter the alignment.
+        attach_close_reveal(&background_for_motion, close.upcast_ref());
         let overlay = gtk::Overlay::new();
         overlay.set_child(Some(&default_action));
         overlay.add_overlay(&close);

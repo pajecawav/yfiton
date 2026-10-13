@@ -8,6 +8,7 @@ ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 T="${1:-/tmp/opencode/hover-shot}"
 YFITON="${YFITON_BIN:-$ROOT/target/debug/yfiton}"
 SWAYNC="${SWAYNC_BIN:-/home/pjcwv/TMP/SwayNotificationCenter-fork/build/src/swaync}"
+export YFITON_CLIENT="${YFITON_CLIENT:-$ROOT/target/debug/yfiton-client}"
 USER_CSS="$HOME/.config/swaync/style.css"
 
 mkdir -p "$T/config/yfiton" "$T/config/swaync"
@@ -74,7 +75,10 @@ wait_name yfiton "\$YF_PID" || { echo "FAIL: yfiton name" >&2; kill \$YF_PID \$S
 notify-send -t 60000 -a 'Firefox' 'Third download' 'third-firefox-card.png downloaded'
 notify-send -t 60000 -a 'Firefox' 'Another download' 'second-firefox-card.png downloaded'
 sleep 1
-hover_shot "\$T/yfiton-hover.png"
+hover_shot "\$T/yfiton-popups-hover.png"
+"$YFITON_CLIENT" toggle-cc >/dev/null 2>&1 || true
+sleep 0.8
+hover_shot "\$T/yfiton-cc-hover.png"
 kill \$YF_PID 2>/dev/null || true
 sleep 0.5
 
@@ -85,7 +89,7 @@ wait_name swaync "\$SW_PID" || { echo "FAIL: swaync name" >&2; kill \$SW_PID \$S
 notify-send -t 60000 -a 'Firefox' 'Third download' 'third-firefox-card.png downloaded'
 notify-send -t 60000 -a 'Firefox' 'Another download' 'second-firefox-card.png downloaded'
 sleep 1
-hover_shot "\$T/swaync-hover.png"
+hover_shot "\$T/swaync-popups-hover.png"
 kill \$SW_PID 2>/dev/null || true
 sleep 0.5
 kill \$SWAY_PID 2>/dev/null || true
@@ -97,7 +101,7 @@ dbus-run-session -- bash "$T/session.sh"
 
 python3 - <<PYEOF
 from PIL import Image
-for name in ("yfiton", "swaync"):
+for name in ("yfiton-popups", "yfiton-cc", "swaync-popups"):
     src = "$T/%s-hover.png" % name
     try:
         img = Image.open(src).convert("RGB")
