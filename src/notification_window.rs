@@ -46,8 +46,10 @@ impl NotiArea {
         win.add_css_class("notification-window");
         win.set_application(Some(app));
         // Hard width cap: layer-shell windows otherwise grow to content.
-        win.set_size_request(cfg.notification_window_width, -1);
-        win.set_default_size(cfg.notification_window_width, -1);
+        // Min height 1px guards the compositor against zero-sized commits
+        // (protocol error / crash) while the card is still collapsing.
+        win.set_size_request(cfg.notification_window_width, 1);
+        win.set_default_size(cfg.notification_window_width, 1);
 
         win.init_layer_shell();
         win.set_layer(Layer::Top);
