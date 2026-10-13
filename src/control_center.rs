@@ -800,7 +800,6 @@ fn history_row(p: &NotifyParams, dbus: &mpsc::Sender<DbusCommand>, id: u32) -> g
     let content = gtk::Box::new(gtk::Orientation::Vertical, 2);
     content.add_css_class("notification-content");
     background.append(&row);
-    row.append(&content);
 
     let top = gtk::Box::new(gtk::Orientation::Horizontal, 6);
     let summary = gtk::Label::new(None);
