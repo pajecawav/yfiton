@@ -45,6 +45,9 @@ impl NotiArea {
         let win = gtk::Window::new();
         win.add_css_class("notification-window");
         win.set_application(Some(app));
+        // Hard width cap: layer-shell windows otherwise grow to content.
+        win.set_size_request(cfg.notification_window_width, -1);
+        win.set_default_size(cfg.notification_window_width, -1);
 
         win.init_layer_shell();
         win.set_layer(Layer::Top);
@@ -56,8 +59,7 @@ impl NotiArea {
 
         let list = gtk::Box::new(gtk::Orientation::Vertical, 0);
         list.set_valign(gtk::Align::Start);
-        list.set_halign(gtk::Align::End);
-        list.set_size_request(cfg.notification_window_width, -1);
+        list.set_halign(gtk::Align::Fill);
         win.set_child(Some(&list));
 
         Rc::new(Self {

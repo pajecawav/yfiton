@@ -14,12 +14,15 @@ install -Dm755 target/release/yfiton "$BINDIR/yfiton"
 install -Dm755 target/release/yfiton-client "$BINDIR/yfiton-client"
 
 # D-Bus activation service for the control API
+DBUS_DIR="$DATA_HOME/dbus-1/services"
+mkdir -p "$DBUS_DIR"
 sed "s|@bindir@|$BINDIR|g" \
   data/io.github.pajecawav.yfiton.cc.service.in \
-  > "$DATA_HOME/dbus-1/services/io.github.pajecawav.yfiton.cc.service"
+  > "$DBUS_DIR/io.github.pajecawav.yfiton.cc.service"
 
 # systemd user unit
 UNIT_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user"
+mkdir -p "$UNIT_DIR"
 sed "s|@bindir@|$BINDIR|g" data/yfiton.service.in > "$UNIT_DIR/yfiton.service"
 
 echo "installed:"
