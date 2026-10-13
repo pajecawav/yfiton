@@ -557,47 +557,105 @@ impl ControlCenter {
                     let dbus = self.dbus.clone();
                     rows.push(history_row(p, &dbus, p.applied_id));
                 } else {
-                    // Grouped notifications as a stacked deck (swaync's
-                    // ExpandableGroup): the latest card with thin layers
-                    // peeking below; clicking the stack expands it.
+                    // Grouped notifications as an animated stacked deck
+                    // (swaync's ExpandableGroup): the newest card with thin
+                    // layers peeking below; expanding slides out a header
+                    // (app title, collapse, dismiss-all) above the rest.
                     let key = _name_id.clone();
+                    let expanded = self.expanded_groups.borrow().contains(&key);
+
                     let group = gtk::Box::new(gtk::Orientation::Vertical, 5);
                     group.add_css_class("notification-group");
-                    let expanded = self.expanded_groups.borrow().contains(&key);
-                    if expanded {
-                        for p in items.iter() {
-                            let dbus = self.dbus.clone();
-                            group.append(&history_row(p, &dbus, p.applied_id));
-                        }
-                    } else {
-                        let p = items[0];
+
+                    // header (expanded only): app title + collapse + dismiss all
+                    let header = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+                    header.add_css_class("notification-group-header");
+                    let title = gtk::Label::new(Some(&items[0].display_name));
+                    title.set_hexpand(true);
+                    title.set_halign(gtk::Align::Start);
+                    title.set_ellipsize(pango::EllipsizeMode::End);
+                    header.append(&title);
+                    let collapse = gtk::Button::with_label("▲");
+                    collapse.add_css_class("close-button");
+                    collapse.set_size_request(28, 28);
+                    header.append(&collapse);
+                    let dismiss_all = gtk::Button::with_label("✕");
+                    dismiss_all.add_css_class("close-button");
+                    dismiss_all.set_size_request(28, 28);
+                    header.append(&dismiss_all);
+
+                    // top card is always visible
+                    let top = items[0];
+                    let dbus = self.dbus.clone();
+                    let top_card = history_row(top, &dbus, top.applied_id);
+
+                    // remaining cards slide out of a revealer when expanded
+                    let rest = gtk::Box::new(gtk::Orientation::Vertical, 5);
+                    for p in items.iter().skip(1) {
                         let dbus = self.dbus.clone();
-                        group.append(&history_row(p, &dbus, p.applied_id));
-                        for i in 0..(items.len() - 1).min(2) {
-                            // Geometry in code so it survives any user theme;
-                            // the theme paints the background via the class.
-                            let strip = gtk::Box::new(gtk::Orientation::Horizontal, 0);
-                            strip.add_css_class("notification-background");
-                            strip.add_css_class("notification-stack-card");
-                            strip.set_height_request(9);
-                            let inset = if i == 0 { 28 } else { 52 };
-                            strip.set_margin_start(inset);
-                            strip.set_margin_end(inset);
-                            group.append(&strip);
-                        }
+                        rest.append(&history_row(p, &dbus, p.applied_id));
                     }
+                    let revealer = gtk::Revealer::new();
+                    revealer.set_transition_type(gtk::RevealerTransitionType::SlideDown);
+                    revealer.set_transition_duration(250);
+                    revealer.set_child(Some(&rest));
+
+                    // peeking layers (collapsed only); geometry in code so it
+                    // survives any user theme, the class paints the background
+                    let strips = gtk::Box::new(gtk::Orientation::Vertical, 5);
+                    for i in 0..(items.len() - 1).min(2) {
+                        let strip = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+                        strip.add_css_class("notification-background");
+                        strip.add_css_class("notification-stack-card");
+                        strip.set_height_request(9);
+                        let inset = if i == 0 { 28 } else { 52 };
+                        strip.set_margin_start(inset);
+                        strip.set_margin_end(inset);
+                        strips.append(&strip);
+                    }
+
+                    header.set_visible(expanded);
+                    revealer.set_reveal_child(expanded);
+                    strips.set_visible(!expanded);
+
+                    group.append(&header);
+                    group.append(&top_card);
+                    group.append(&revealer);
+                    group.append(&strips);
+
+                    // toggle in place: animated, no rebuild needed
                     let key_click = key;
-                    let this = self.clone();
+                    let set_flag = self.expanded_groups.clone();
+                    let header_t = header.clone();
+                    let revealer_t = revealer.clone();
+                    let strips_t = strips.clone();
                     let click = gtk::GestureClick::new();
                     click.connect_released(move |_, _, _, _| {
-                        let mut set = this.expanded_groups.borrow_mut();
-                        if !set.remove(&key_click) {
-                            set.insert(key_click.clone());
-                        }
-                        drop(set);
-                        this.rebuild_widgets();
+                        let now = if set_flag.borrow().contains(&key_click) {
+                            set_flag.borrow_mut().remove(&key_click);
+                            false
+                        } else {
+                            set_flag.borrow_mut().insert(key_click.clone());
+                            true
+                        };
+                        header_t.set_visible(now);
+                        revealer_t.set_reveal_child(now);
+                        strips_t.set_visible(!now);
                     });
                     group.add_controller(click);
+
+                    // dismiss every notification of the group
+                    let ids: Vec<u32> = items.iter().map(|p| p.applied_id).collect();
+                    let dbus_all = self.dbus.clone();
+                    dismiss_all.connect_clicked(move |_| {
+                        for id in &ids {
+                            let _ = dbus_all.send(DbusCommand::Dismiss {
+                                id: *id,
+                                reason: CLOSED_DISMISSED,
+                            });
+                        }
+                    });
+
                     rows.push(group.upcast());
                 }
             }
@@ -770,12 +828,17 @@ fn history_row(p: &NotifyParams, dbus: &mpsc::Sender<DbusCommand>, id: u32) -> g
 
     let close = gtk::Button::with_label("✕");
     close.add_css_class("close-button");
-    close.set_valign(gtk::Align::Start);
+    close.set_size_request(28, 28);
     let close_rev = gtk::Revealer::new();
     close_rev.set_transition_type(gtk::RevealerTransitionType::Crossfade);
     close_rev.set_transition_duration(200);
     close_rev.set_child(Some(&close));
+    close_rev.set_halign(gtk::Align::End);
     close_rev.set_valign(gtk::Align::Start);
+    close_rev.set_margin_top(6);
+    close_rev.set_margin_end(6);
+    close_rev.set_reveal_child(false);
+    close_rev.set_can_target(false);
     let dbus_tx = dbus.clone();
     close.connect_clicked(move |_| {
         let _ = dbus_tx.send(DbusCommand::Dismiss {
@@ -783,7 +846,6 @@ fn history_row(p: &NotifyParams, dbus: &mpsc::Sender<DbusCommand>, id: u32) -> g
             reason: CLOSED_DISMISSED,
         });
     });
-    top.append(&close_rev);
     content.append(&top);
 
     if !p.body.is_empty() {
@@ -797,12 +859,25 @@ fn history_row(p: &NotifyParams, dbus: &mpsc::Sender<DbusCommand>, id: u32) -> g
         content.append(&body);
     }
 
+    // the close button overlays the card's top-right corner, above the
+    // time label (swaync parity)
+    let overlay = gtk::Overlay::new();
+    overlay.set_child(Some(&content));
+    overlay.add_overlay(&close_rev);
+    row.append(&overlay);
+
     // crossfade the close button in/out with the pointer (swaync parity)
     let close_enter = close_rev.clone();
     let close_leave = close_rev.clone();
     let motion = gtk::EventControllerMotion::new();
-    motion.connect_enter(move |_, _, _| close_enter.set_reveal_child(true));
-    motion.connect_leave(move |_| close_leave.set_reveal_child(false));
+    motion.connect_enter(move |_, _, _| {
+        close_enter.set_reveal_child(true);
+        close_enter.set_can_target(true);
+    });
+    motion.connect_leave(move |_| {
+        close_leave.set_reveal_child(false);
+        close_leave.set_can_target(false);
+    });
     background.add_controller(motion);
 
     // swipe-to-dismiss with the card following the pointer

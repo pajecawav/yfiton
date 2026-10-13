@@ -157,7 +157,8 @@ impl NotiArea {
         self.cards.borrow_mut().insert(id, Card { root, timer });
     }
 
-    /// Remove a card and cancel its timer (no signal emitted).
+    /// Remove a card and cancel its timer (no signal emitted). The card
+    /// slides out first; the window is only hidden once it is gone.
     fn remove_card(self: &Rc<Self>, id: u32) {
         // Take the card out in its own statement: an if-let scrutinee would
         // keep the RefCell mutably borrowed through the whole block.
@@ -166,10 +167,19 @@ impl NotiArea {
             if let Some(timer) = card.timer {
                 timer.remove();
             }
-            self.list.remove(&card.root);
-            if self.cards.borrow().is_empty() {
-                self.win.set_visible(false);
+            if let Ok(rev) = card.root.clone().downcast::<gtk::Revealer>() {
+                rev.set_transition_type(gtk::RevealerTransitionType::SlideUp);
+                rev.set_reveal_child(false);
             }
+            let list = self.list.clone();
+            let win = self.win.clone();
+            let root = card.root;
+            gtk4::glib::timeout_add_local_once(std::time::Duration::from_millis(240), move || {
+                list.remove(&root);
+                if list.first_child().is_none() {
+                    win.set_visible(false);
+                }
+            });
         }
     }
 }
@@ -302,7 +312,6 @@ fn build_card(
 
     let content = gtk::Box::new(gtk::Orientation::Vertical, 6);
     content.add_css_class("notification-content");
-    card.append(&content);
 
     // Set by the swipe gesture so a click release right after a drag does
     // not trigger the default action.
@@ -374,24 +383,35 @@ fn build_card(
     }
     header.append(&titles);
 
-    // Close button: crossfade-revealed while the pointer is over the card
-    // (swaync uses a GtkRevealer for exactly this)
+    // Close button: overlays the top-right corner above the time label
+    // (swaync parity), crossfade-revealed while the pointer is over the
+    // card; it is square and ignores clicks while hidden.
     let background_for_motion = background.clone();
     {
         let close = gtk::Button::with_label("✕");
         close.add_css_class("close-button");
-        close.set_valign(gtk::Align::Start);
-        close.set_halign(gtk::Align::End);
+        close.set_size_request(28, 28);
         let close_rev = gtk::Revealer::new();
         close_rev.set_transition_type(gtk::RevealerTransitionType::Crossfade);
         close_rev.set_transition_duration(200);
         close_rev.set_child(Some(&close));
+        close_rev.set_halign(gtk::Align::End);
         close_rev.set_valign(gtk::Align::Start);
+        close_rev.set_margin_top(6);
+        close_rev.set_margin_end(6);
+        close_rev.set_reveal_child(false);
+        close_rev.set_can_target(false);
         let close_enter = close_rev.clone();
         let close_leave = close_rev.clone();
         let motion = gtk::EventControllerMotion::new();
-        motion.connect_enter(move |_, _, _| close_enter.set_reveal_child(true));
-        motion.connect_leave(move |_| close_leave.set_reveal_child(false));
+        motion.connect_enter(move |_, _, _| {
+            close_enter.set_reveal_child(true);
+            close_enter.set_can_target(true);
+        });
+        motion.connect_leave(move |_| {
+            close_leave.set_reveal_child(false);
+            close_leave.set_can_target(false);
+        });
         background_for_motion.add_controller(motion);
         let id = param.applied_id;
         let dbus_tx = dbus.clone();
@@ -401,7 +421,10 @@ fn build_card(
                 reason: CLOSED_DISMISSED,
             });
         });
-        header.append(&close_rev);
+        let overlay = gtk::Overlay::new();
+        overlay.set_child(Some(&content));
+        overlay.add_overlay(&close_rev);
+        card.append(&overlay);
     }
     content.append(&header);
 
