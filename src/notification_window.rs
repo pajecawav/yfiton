@@ -509,6 +509,13 @@ fn build_card(
         let bg_drag = background.clone();
         let suppressed_upd = swipe_suppressed.clone();
         let suppressed_end = swipe_suppressed.clone();
+        // Freeze the card's width for the whole gesture: shifting margins
+        // then translates the card instead of squeezing it, so the text
+        // never re-wraps (which read as flickering/doubled text).
+        let card_begin = card.clone();
+        drag.connect_drag_begin(move |_, _, _| {
+            card_begin.set_size_request(card_begin.width(), -1);
+        });
         drag.connect_drag_update(move |_, dx, _| {
             if dx.abs() > 8.0 {
                 suppressed_upd.set(true);
@@ -527,6 +534,7 @@ fn build_card(
         let bg_end = background.clone();
         let card_end = card.clone();
         drag.connect_drag_end(move |_, dx, _| {
+            card_end.set_size_request(-1, -1);
             card_end.set_margin_start(0);
             card_end.set_margin_end(0);
             bg_end.set_opacity(1.0);

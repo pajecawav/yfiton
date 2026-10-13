@@ -879,25 +879,34 @@ fn history_row(p: &NotifyParams, dbus: &mpsc::Sender<DbusCommand>, id: u32) -> g
     });
     background.add_controller(motion);
 
-    // swipe-to-dismiss with the card following the pointer
+    // swipe-to-dismiss with the card following the pointer; the inner row
+    // moves (the themed background box keeps its theme margins) and its
+    // width is frozen for the gesture so the text never re-wraps
     {
+        let row_drag = row.clone();
+        let row_begin = row.clone();
+        let row_end = row.clone();
         let bg_drag = background.clone();
         let drag = gtk::GestureDrag::new();
+        drag.connect_drag_begin(move |_, _, _| {
+            row_begin.set_size_request(row_begin.width(), -1);
+        });
         drag.connect_drag_update(move |_, dx, _| {
             if dx > 0.0 {
-                bg_drag.set_margin_start(dx as i32);
-                bg_drag.set_margin_end(0);
+                row_drag.set_margin_start(dx as i32);
+                row_drag.set_margin_end(0);
             } else {
-                bg_drag.set_margin_end((-dx) as i32);
-                bg_drag.set_margin_start(0);
+                row_drag.set_margin_end((-dx) as i32);
+                row_drag.set_margin_start(0);
             }
             bg_drag.set_opacity((1.0 - dx.abs() / 700.0).max(0.35));
         });
         let bg_end = background.clone();
         let dbus_end = dbus.clone();
         drag.connect_drag_end(move |_, dx, _| {
-            bg_end.set_margin_start(0);
-            bg_end.set_margin_end(0);
+            row_end.set_size_request(-1, -1);
+            row_end.set_margin_start(0);
+            row_end.set_margin_end(0);
             bg_end.set_opacity(1.0);
             if dx.abs() > 100.0 {
                 let _ = dbus_end.send(DbusCommand::Dismiss {
