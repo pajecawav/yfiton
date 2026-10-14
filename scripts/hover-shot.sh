@@ -69,7 +69,7 @@ wait_name() {  # \$1 = grep pattern, \$2 = daemon pid
 }
 
 ########## yfiton ##########
-"$YFITON" > "\$T/yfiton.log" 2>&1 &
+YFITON_EXPAND_FIRST=1 "$YFITON" > "\$T/yfiton.log" 2>&1 &
 YF_PID=\$!
 wait_name yfiton "\$YF_PID" || { echo "FAIL: yfiton name" >&2; kill \$YF_PID \$SWAY_PID 2>/dev/null; exit 1; }
 notify-send -t 60000 -a 'Firefox' 'Third download' 'third-firefox-card.png downloaded'
@@ -79,7 +79,17 @@ hover_shot "\$T/yfiton-popups-hover.png"
 "$YFITON_CLIENT" toggle-cc >/dev/null 2>&1 || true
 sleep 0.8
 hover_shot "\$T/yfiton-cc-hover.png"
+# click the collapsed stack to expand it; capture mid-animation and settled
+swaymsg -s "\$SWAYSOCK" seat seat0 cursor set 1100 220 >/dev/null 2>&1 || true
+sleep 0.2
+swaymsg -s "\$SWAYSOCK" seat seat0 cursor press button1 >/dev/null 2>&1 || true
+swaymsg -s "\$SWAYSOCK" seat seat0 cursor release button1 >/dev/null 2>&1 || true
+sleep 0.1
+grim "\$T/yfiton-cc-expand-mid.png" >/dev/null 2>&1 || true
+sleep 0.5
+grim "\$T/yfiton-cc-expand.png" >/dev/null 2>&1 || true
 kill \$YF_PID 2>/dev/null || true
+sleep 0.5
 sleep 0.5
 
 ########## swaync (reference) ##########
@@ -101,8 +111,8 @@ dbus-run-session -- bash "$T/session.sh"
 
 python3 - <<PYEOF
 from PIL import Image
-for name in ("yfiton-popups", "yfiton-cc", "swaync-popups"):
-    src = "$T/%s-hover.png" % name
+for name in ("yfiton-popups", "yfiton-cc", "yfiton-cc-expand-mid", "yfiton-cc-expand", "swaync-popups"):
+    src = "$T/%s.png" % name
     try:
         img = Image.open(src).convert("RGB")
     except FileNotFoundError:

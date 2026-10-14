@@ -571,8 +571,11 @@ notificationwindow, blankwindow {
 
 /* Collapsed group count badge (×N on the top card) */
 .notification-group-count {
-  font-size: 0.85rem;
-  opacity: 0.75;
+  font-size: 0.8rem;
+  opacity: 0.85;
+  padding: 1px 7px;
+  border-radius: 100px;
+  background: rgba(255, 255, 255, 0.08);
 }
 
 /* Text (not glyph) dismiss-all button of an expanded group */

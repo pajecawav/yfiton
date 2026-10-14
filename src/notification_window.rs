@@ -361,9 +361,9 @@ pub(crate) fn close_button(on_click: impl Fn() + 'static) -> gtk::DrawingArea {
     let area = gtk::DrawingArea::new();
     area.add_css_class("close-button");
     area.set_can_focus(true);
-    // swaync's default close button is 24x24
-    area.set_content_width(24);
-    area.set_content_height(24);
+    // swaync-small: a compact square (roughly half the card corner)
+    area.set_content_width(16);
+    area.set_content_height(16);
     area.set_tooltip_text(Some("Close notification"));
     area.update_property(&[gtk4::accessible::Property::Label("Close notification")]);
     // resolve the themed foreground BEFORE moving the area into the closure
@@ -378,9 +378,9 @@ pub(crate) fn close_button(on_click: impl Fn() + 'static) -> gtk::DrawingArea {
             f64::from(fg.blue()),
             f64::from(fg.alpha()),
         );
-        cr.set_line_width(1.4);
+        cr.set_line_width(1.3);
         cr.set_line_cap(gtk::cairo::LineCap::Round);
-        let pad = (w.min(h) as f64) * 0.30;
+        let pad = (w.min(h) as f64) * 0.26;
         cr.move_to(pad, pad);
         cr.line_to(w as f64 - pad, h as f64 - pad);
         cr.move_to(w as f64 - pad, pad);

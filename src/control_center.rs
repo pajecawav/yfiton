@@ -745,8 +745,8 @@ impl ControlCenter {
                     count_badge.set_halign(gtk::Align::End);
                     count_badge.set_valign(gtk::Align::End);
                     count_badge.set_margin_top(6);
-                    count_badge.set_margin_end(10);
-                    count_badge.set_margin_bottom(6);
+                    count_badge.set_margin_end(12);
+                    count_badge.set_margin_bottom(8);
                     top_overlay.add_overlay(&count_badge);
 
                     // remaining cards slide out of a revealer when expanded
@@ -775,35 +775,86 @@ impl ControlCenter {
                     }
 
                     header.set_visible(expanded);
+                    header.set_opacity(if expanded { 1.0 } else { 0.0 });
                     revealer.set_reveal_child(expanded);
                     strips.set_visible(!expanded);
-                    count_badge.set_visible(!expanded);
 
                     group.append(&header);
                     group.append(&top_overlay);
                     group.append(&revealer);
                     group.append(&strips);
 
-                    // toggle in place: animated, no rebuild needed
+                    // Expansion/collapse: the stack layers are the click
+                    // target for the collapsed state (no competing gesture
+                    // controllers there), the group click covers the rest.
+                    // Both run the same animated transition.
+                    let apply = {
+                        let header_t = header.clone();
+                        let revealer_t = revealer.clone();
+                        let strips_t = strips.clone();
+                        move |now: bool| {
+                            if now {
+                                header_t.set_visible(true);
+                                fade_widget(header_t.upcast_ref(), 0.0, 1.0, 180, Box::new(|| {}));
+                                revealer_t.set_reveal_child(true);
+                                let strips_hide = strips_t.clone();
+                                fade_widget(
+                                    strips_t.upcast_ref(),
+                                    1.0,
+                                    0.0,
+                                    200,
+                                    Box::new(move || strips_hide.set_visible(false)),
+                                );
+                            } else {
+                                let header_hide = header_t.clone();
+                                fade_widget(
+                                    header_t.upcast_ref(),
+                                    1.0,
+                                    0.0,
+                                    160,
+                                    Box::new(move || header_hide.set_visible(false)),
+                                );
+                                revealer_t.set_reveal_child(false);
+                                strips_t.set_visible(true);
+                                fade_widget(strips_t.upcast_ref(), 0.0, 1.0, 220, Box::new(|| {}));
+                            }
+                        }
+                    };
+                    let apply = std::rc::Rc::new(apply);
+
+                    let toggle =
+                        |click_key: &str,
+                         set_flag: &std::cell::RefCell<std::collections::HashSet<String>>|
+                         -> bool {
+                            if set_flag.borrow().contains(click_key) {
+                                set_flag.borrow_mut().remove(click_key);
+                                false
+                            } else {
+                                set_flag.borrow_mut().insert(click_key.to_string());
+                                true
+                            }
+                        };
+
+                    // stack layers: click to expand while collapsed
+                    let key_strips = key.clone();
+                    let set_flag_strips = self.expanded_groups.clone();
+                    let apply_strips = apply.clone();
+                    let strips_click_handler = gtk::GestureClick::new();
+                    strips_click_handler.connect_released(move |_, _, _, _| {
+                        let now = toggle(&key_strips, &set_flag_strips);
+                        apply_strips(now);
+                    });
+                    strips.add_controller(strips_click_handler);
+
+                    // toggle in place: the revealer slides the cards out,
+                    // header/stack layers crossfade (swaync unfold parity)
                     let key_click = key;
                     let set_flag = self.expanded_groups.clone();
-                    let header_t = header.clone();
-                    let revealer_t = revealer.clone();
-                    let strips_t = strips.clone();
-                    let badge_t = count_badge.clone();
+                    let apply_click = apply;
                     let click = gtk::GestureClick::new();
                     click.connect_released(move |_, _, _, _| {
-                        let now = if set_flag.borrow().contains(&key_click) {
-                            set_flag.borrow_mut().remove(&key_click);
-                            false
-                        } else {
-                            set_flag.borrow_mut().insert(key_click.clone());
-                            true
-                        };
-                        header_t.set_visible(now);
-                        revealer_t.set_reveal_child(now);
-                        strips_t.set_visible(!now);
-                        badge_t.set_visible(!now);
+                        let now = toggle(&key_click, &set_flag);
+                        apply_click(now);
                     });
                     group.add_controller(click);
 
@@ -841,6 +892,29 @@ fn time_label_text(time: i64, now: i64) -> String {
             .and_then(|t| t.format("%H:%M").map(|s| s.to_string()))
             .unwrap_or_default()
     }
+}
+
+/// Tick-based widget opacity fade; GTK has no built-in widget-opacity
+/// animation and CSS transitions do not apply to widget opacity.
+fn fade_widget(widget: &gtk::Widget, from: f64, to: f64, ms: u64, on_done: Box<dyn FnOnce()>) {
+    const STEPS: u64 = 12;
+    let step_ms = (ms / STEPS).max(10);
+    let w = widget.clone();
+    let mut i = 0u64;
+    let mut on_done = Some(on_done);
+    gtk::glib::timeout_add_local(std::time::Duration::from_millis(step_ms), move || {
+        i += 1;
+        let t = (i as f64 / STEPS as f64).min(1.0);
+        w.set_opacity(from + (to - from) * t);
+        if i >= STEPS {
+            if let Some(done) = on_done.take() {
+                done();
+            }
+            glib::ControlFlow::Break
+        } else {
+            glib::ControlFlow::Continue
+        }
+    });
 }
 
 /// Grid of exec buttons (buttons-grid / menubar parity).
