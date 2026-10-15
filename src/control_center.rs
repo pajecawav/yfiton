@@ -153,6 +153,17 @@ impl ControlCenter {
             blank.set_anchor(edge, true);
         }
         blank.set_keyboard_mode(KeyboardMode::None);
+        // Ignore other surfaces' exclusive zones: cover the whole output.
+        blank.set_exclusive_zone(-1);
+        // HACK (swaync parity): a fully transparent window with nothing to
+        // render never gets mapped by GTK; painting a zero-size fully
+        // transparent node forces the surface to attach.
+        let blank_canvas = gtk::DrawingArea::new();
+        blank_canvas.set_draw_func(|_, cr, _, _| {
+            cr.set_source_rgba(0.0, 0.0, 0.0, 0.0);
+            let _ = cr.paint();
+        });
+        blank.set_child(Some(&blank_canvas));
 
         let root = gtk::Box::new(gtk::Orientation::Vertical, 8);
         root.set_margin_top(12);
@@ -810,6 +821,7 @@ impl ControlCenter {
                         let header_t = header.clone();
                         let revealer_t = revealer.clone();
                         let strips_t = strips.clone();
+                        let badge_t = count_badge.clone();
                         move |now: bool| {
                             if now {
                                 header_t.set_visible(true);
@@ -823,6 +835,14 @@ impl ControlCenter {
                                     200,
                                     Box::new(move || strips_hide.set_visible(false)),
                                 );
+                                let badge_hide = badge_t.clone();
+                                fade_widget(
+                                    badge_t.upcast_ref(),
+                                    1.0,
+                                    0.0,
+                                    160,
+                                    Box::new(move || badge_hide.set_visible(false)),
+                                );
                             } else {
                                 let header_hide = header_t.clone();
                                 fade_widget(
@@ -835,6 +855,8 @@ impl ControlCenter {
                                 revealer_t.set_reveal_child(false);
                                 strips_t.set_visible(true);
                                 fade_widget(strips_t.upcast_ref(), 0.0, 1.0, 220, Box::new(|| {}));
+                                badge_t.set_visible(true);
+                                fade_widget(badge_t.upcast_ref(), 0.0, 1.0, 180, Box::new(|| {}));
                             }
                         }
                     };
@@ -1114,14 +1136,16 @@ fn history_row(
     row.add_css_class(p.urgency.css_class());
     let content = gtk::Box::new(gtk::Orientation::Vertical, 2);
     content.add_css_class("notification-content");
-    // The card slides inside a clipped SlideBin: translation happens via
-    // a child transform, so swiping never grows the row's minimum width
-    // (which used to stretch the row and summon a horizontal scrollbar).
+    // The themed surface slides inside a clipped SlideBin: translation
+    // happens via a child transform, so swiping never grows the row's
+    // minimum width (which used to stretch the row and summon a
+    // horizontal scrollbar) and nothing gets reflowed. The bin wraps the
+    // background box itself - that is where themes paint the card.
     let slide = SlideBin::default();
-    slide.set_child(Some(row.upcast_ref()));
+    slide.set_child(Some(background.upcast_ref()));
     slide.set_hexpand(true);
-    background.append(&slide);
-    list_row.append(&background);
+    background.append(&row);
+    list_row.append(&slide);
 
     // The clickable text surface (swaync's notification-default-action).
     let default_action = gtk::Box::new(gtk::Orientation::Vertical, 0);
