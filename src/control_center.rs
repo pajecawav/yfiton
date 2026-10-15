@@ -86,7 +86,7 @@ pub struct ControlCenter {
     pub win: gtk::Window,
     /// Fullscreen transparent catcher: mapped while the panel is open, a
     /// click anywhere outside the panel closes it (swaync's blankWindow).
-    pub blank: gtk::Window,
+    pub blank: crate::blank_window::BlankWindow,
     root: gtk::Box,
     store: RefCell<Store>,
     dbus: mpsc::Sender<DbusCommand>,
@@ -139,9 +139,8 @@ impl ControlCenter {
 
         // Click-outside catcher: same layer as the panel, mapped first so
         // it always sits below it. Fully transparent, keyboard-less.
-        let blank = gtk::Window::new();
+        let blank = crate::blank_window::BlankWindow::new(app);
         blank.add_css_class("blankwindow");
-        blank.set_application(Some(app));
         blank.init_layer_shell();
         blank.set_layer(match cfg.control_center_layer.as_str() {
             "overlay" => Layer::Overlay,
