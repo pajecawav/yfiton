@@ -2,7 +2,7 @@
 //! equivalent), config-driven widget stack, grouped notification list,
 //! DnD toggle, Clear All, calendar, backlight, buttons and scripting hooks.
 
-use std::cell::{Cell, RefCell};
+use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 use std::sync::Arc;
@@ -22,6 +22,7 @@ use crate::mpris::PlayerInfo;
 use crate::notification_window::{attach_close_reveal, close_button, invoke_action};
 use crate::params::NotifyParams;
 use crate::scripts;
+use crate::slide_bin::SlideBin;
 
 /// Ordered notification store backing the CC list.
 #[derive(Default)]
@@ -83,6 +84,9 @@ impl Store {
 
 pub struct ControlCenter {
     pub win: gtk::Window,
+    /// Fullscreen transparent catcher: mapped while the panel is open, a
+    /// click anywhere outside the panel closes it (swaync's blankWindow).
+    pub blank: gtk::Window,
     root: gtk::Box,
     store: RefCell<Store>,
     dbus: mpsc::Sender<DbusCommand>,
@@ -133,6 +137,23 @@ impl ControlCenter {
         win.set_margin(Edge::Right, 8);
         win.set_keyboard_mode(KeyboardMode::OnDemand);
 
+        // Click-outside catcher: same layer as the panel, mapped first so
+        // it always sits below it. Fully transparent, keyboard-less.
+        let blank = gtk::Window::new();
+        blank.add_css_class("blankwindow");
+        blank.set_application(Some(app));
+        blank.init_layer_shell();
+        blank.set_layer(match cfg.control_center_layer.as_str() {
+            "overlay" => Layer::Overlay,
+            "bottom" => Layer::Bottom,
+            "background" => Layer::Background,
+            _ => Layer::Top,
+        });
+        for edge in [Edge::Top, Edge::Right, Edge::Bottom, Edge::Left] {
+            blank.set_anchor(edge, true);
+        }
+        blank.set_keyboard_mode(KeyboardMode::None);
+
         let root = gtk::Box::new(gtk::Orientation::Vertical, 8);
         root.set_margin_top(12);
         root.set_margin_bottom(12);
@@ -143,11 +164,13 @@ impl ControlCenter {
         // Notification list pieces (populated by rebuild_widgets).
         let scroll = gtk::ScrolledWindow::new();
         scroll.set_vexpand(true);
-        scroll.set_hscrollbar_policy(gtk::PolicyType::Never);
-        scroll.set_policy(gtk::PolicyType::Automatic, gtk::PolicyType::Automatic);
+        // vertical only: swiped rows translate inside a clipped SlideBin,
+        // nothing may summon a horizontal scrollbar
+        scroll.set_policy(gtk::PolicyType::Never, gtk::PolicyType::Automatic);
 
         let this = Rc::new(Self {
             win,
+            blank,
             root,
             store: RefCell::new(Store::default()),
             dbus,
@@ -166,11 +189,21 @@ impl ControlCenter {
         });
 
         let shared_hide = this.shared.clone();
+        let blank_hide = this.blank.clone();
         this.win.connect_hide(move |_| {
             shared_hide
                 .control_center_visible
                 .store(false, Ordering::Relaxed);
+            blank_hide.set_visible(false);
         });
+
+        // A click on the catcher (anywhere outside the panel) closes it.
+        let blank_click = gtk::GestureClick::new();
+        let this_for_blank = this.clone();
+        blank_click.connect_released(move |_, _, _, _| {
+            this_for_blank.set_visibility(false);
+        });
+        this.blank.add_controller(blank_click);
 
         // Dev shortcut: show the control center on startup for screenshots.
         let key = gtk::EventControllerKey::new();
@@ -190,6 +223,7 @@ impl ControlCenter {
             this.shared
                 .control_center_visible
                 .store(true, Ordering::Relaxed);
+            this.blank.set_visible(true);
             this.win.present();
         }
 
@@ -228,8 +262,11 @@ impl ControlCenter {
             // Grab the keyboard so Escape always reaches us even when the
             // panel was opened remotely (swaync does the same).
             self.win.set_keyboard_mode(KeyboardMode::Exclusive);
+            // Map the catcher first so the panel stacks above it.
+            self.blank.set_visible(true);
             self.win.present();
         } else {
+            self.blank.set_visible(false);
             self.win.set_visible(false);
             self.win.set_keyboard_mode(KeyboardMode::OnDemand);
         }
@@ -418,31 +455,10 @@ impl ControlCenter {
         clear.add_css_class("cc-clear");
         clear.set_tooltip_text(Some("Dismiss every notification"));
         clear.update_property(&[gtk4::accessible::Property::Label("Clear all notifications")]);
-        // Two-step confirm: destructive, one misclick must not nuke the
-        // whole history. Re-arms itself after 3 s.
-        let armed = Cell::new(false);
-        clear.connect_clicked(move |btn| {
-            if armed.get() {
-                armed.set(false);
-                btn.set_label("Clear All");
-                btn.remove_css_class("cc-clear-armed");
-                let _ = dbus.send(DbusCommand::DismissAll {
-                    reason: CLOSED_DISMISSED,
-                });
-            } else {
-                armed.set(true);
-                btn.set_label("Confirm");
-                btn.add_css_class("cc-clear-armed");
-                let btn_t = btn.clone();
-                let armed_t = armed.clone();
-                glib::timeout_add_local_once(Duration::from_secs(3), move || {
-                    if armed_t.get() {
-                        armed_t.set(false);
-                        btn_t.set_label("Clear All");
-                        btn_t.remove_css_class("cc-clear-armed");
-                    }
-                });
-            }
+        clear.connect_clicked(move |_| {
+            let _ = dbus.send(DbusCommand::DismissAll {
+                reason: CLOSED_DISMISSED,
+            });
         });
         clear.upcast()
     }
@@ -450,8 +466,9 @@ impl ControlCenter {
     fn build_notifications(self: &Rc<Self>) -> gtk::Widget {
         let scroll = gtk::ScrolledWindow::new();
         scroll.set_vexpand(true);
-        scroll.set_hscrollbar_policy(gtk::PolicyType::Never);
-        scroll.set_policy(gtk::PolicyType::Automatic, gtk::PolicyType::Automatic);
+        // vertical only: swiped rows translate inside a clipped SlideBin,
+        // nothing may summon a horizontal scrollbar
+        scroll.set_policy(gtk::PolicyType::Never, gtk::PolicyType::Automatic);
         let list_box = gtk::ListBox::new();
         list_box.set_selection_mode(gtk::SelectionMode::None);
         list_box.add_css_class("cc-list");
@@ -748,6 +765,7 @@ impl ControlCenter {
                     count_badge.set_margin_end(12);
                     count_badge.set_margin_bottom(8);
                     top_overlay.add_overlay(&count_badge);
+                    count_badge.set_visible(!expanded);
 
                     // remaining cards slide out of a revealer when expanded
                     let rest = gtk::Box::new(gtk::Orientation::Vertical, 5);
@@ -1096,7 +1114,13 @@ fn history_row(
     row.add_css_class(p.urgency.css_class());
     let content = gtk::Box::new(gtk::Orientation::Vertical, 2);
     content.add_css_class("notification-content");
-    background.append(&row);
+    // The card slides inside a clipped SlideBin: translation happens via
+    // a child transform, so swiping never grows the row's minimum width
+    // (which used to stretch the row and summon a horizontal scrollbar).
+    let slide = SlideBin::default();
+    slide.set_child(Some(row.upcast_ref()));
+    slide.set_hexpand(true);
+    background.append(&slide);
     list_row.append(&background);
 
     // The clickable text surface (swaync's notification-default-action).
@@ -1208,34 +1232,21 @@ fn history_row(
     }
     row.append(&actions);
 
-    // swipe-to-dismiss with the card following the pointer; the inner row
-    // moves (the themed background box keeps its theme margins) and its
-    // width is frozen for the gesture so the text never re-wraps
+    // swipe-to-dismiss with the card following the pointer; the SlideBin
+    // translates the card without reflowing it or growing the row
     {
-        let row_drag = row.clone();
-        let row_begin = row.clone();
-        let row_end = row.clone();
+        let slide_drag = slide.clone();
         let bg_drag = background.clone();
         let drag = gtk::GestureDrag::new();
-        drag.connect_drag_begin(move |_, _, _| {
-            row_begin.set_size_request(row_begin.width(), -1);
-        });
         drag.connect_drag_update(move |_, dx, _| {
-            if dx > 0.0 {
-                row_drag.set_margin_start(dx as i32);
-                row_drag.set_margin_end(0);
-            } else {
-                row_drag.set_margin_end((-dx) as i32);
-                row_drag.set_margin_start(0);
-            }
+            slide_drag.set_offset(dx);
             bg_drag.set_opacity((1.0 - dx.abs() / 700.0).max(0.35));
         });
+        let slide_end = slide.clone();
         let bg_end = background.clone();
         let dbus_end = dbus.clone();
         drag.connect_drag_end(move |_, dx, _| {
-            row_end.set_size_request(-1, -1);
-            row_end.set_margin_start(0);
-            row_end.set_margin_end(0);
+            slide_end.set_offset(0.0);
             bg_end.set_opacity(1.0);
             if dx.abs() > 100.0 {
                 let _ = dbus_end.send(DbusCommand::Dismiss {

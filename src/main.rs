@@ -10,6 +10,7 @@ mod mpris;
 mod notification_window;
 mod params;
 mod scripts;
+mod slide_bin;
 mod volume;
 mod xdg_activation;
 
