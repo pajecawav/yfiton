@@ -1085,8 +1085,11 @@ fn history_row(
     cfg: &Config,
     registry: &mut Vec<(i64, gtk::Label)>,
 ) -> gtk::Widget {
+    // Two-level DOM (swaync parity): .notification-row wraps the
+    // .notification-background surface so theme selectors chain.
+    let list_row = gtk::Box::new(gtk::Orientation::Vertical, 0);
+    list_row.add_css_class("notification-row");
     let background = gtk::Box::new(gtk::Orientation::Vertical, 0);
-    background.add_css_class("notification-row");
     background.add_css_class("notification-background");
     let row = gtk::Box::new(gtk::Orientation::Vertical, 2);
     row.add_css_class("notification");
@@ -1094,6 +1097,7 @@ fn history_row(
     let content = gtk::Box::new(gtk::Orientation::Vertical, 2);
     content.add_css_class("notification-content");
     background.append(&row);
+    list_row.append(&background);
 
     // The clickable text surface (swaync's notification-default-action).
     let default_action = gtk::Box::new(gtk::Orientation::Vertical, 0);
@@ -1243,7 +1247,7 @@ fn history_row(
         background.add_controller(drag);
     }
 
-    background.upcast()
+    list_row.upcast()
 }
 
 /// Re-export for the scripting module's notify hook (unused yet by it,

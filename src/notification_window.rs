@@ -493,10 +493,17 @@ fn build_card(
     //   .notification-default-action > .notification-content >
     //   (.image/.text-box/.summary/.body/.time/.close-button/
     //   .notification-action/progressbar)
+    // swaync's DOM is two levels: the outer row carries
+    // .notification-row, the surface below it .notification-background.
+    // Themes chain `.notification-row .notification-background
+    // .notification`, so the two classes must live on separate widgets
+    // (a CSS ancestor cannot be the element itself).
+    let row = gtk::Box::new(gtk::Orientation::Vertical, 0);
+    row.add_css_class("notification-row");
     let background = gtk::Box::new(gtk::Orientation::Vertical, 0);
-    background.add_css_class("notification-row");
     background.add_css_class("notification-background");
     background.set_size_request(cfg.notification_window_width - 20, -1);
+    row.append(&background);
 
     let card = gtk::Box::new(gtk::Orientation::Vertical, 6);
     card.add_css_class("notification");
@@ -763,7 +770,7 @@ fn build_card(
     }
 
     background.append(&card);
-    background.upcast()
+    row.upcast()
 }
 
 #[cfg(test)]

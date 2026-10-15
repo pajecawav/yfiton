@@ -126,6 +126,7 @@ impl Notifications {
             "body".into(),
             "body-markup".into(),
             "body-images".into(),
+            "icon-static".into(),
             "persistence".into(),
             "synchronous".into(),
             "private-synchronous".into(),

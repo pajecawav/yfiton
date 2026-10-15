@@ -13,7 +13,8 @@
 @define-color text-color rgb(255, 255, 255);
 @define-color text-color-disabled rgb(150, 150, 150);
 @define-color bg-selected rgb(0, 128, 255);
-notificationwindow, blankwindow {
+.notification-window,
+.blankwindow {
   background: transparent;
 }
 
@@ -300,8 +301,8 @@ notificationwindow, blankwindow {
   opacity: 0.5;
 }
 
-.control-center .control-center-list {
-  
+.control-center .control-center-list,
+.control-center .cc-list {
   background: transparent;
 }
 
