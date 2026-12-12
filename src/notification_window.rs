@@ -453,7 +453,8 @@ pub fn build_card(
     let meta = gtk::Box::new(gtk::Orientation::Horizontal, 8);
     meta.add_css_class("notification-meta");
     meta.set_height_request(24);
-    meta.set_margin_end(if history.is_some() { 60 } else { 31 });
+    // History needs room for both overlaid buttons and a gap after the time.
+    meta.set_margin_end(if history.is_some() { 68 } else { 31 });
     let icon = gtk::Image::new();
     icons::set_notification_image(&icon, param, cfg.image_visibility);
     if icon.storage_type() != gtk::ImageType::Empty {

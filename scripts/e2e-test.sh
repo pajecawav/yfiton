@@ -309,6 +309,9 @@ sleep .09
 shot drawer-opening
 settle
 panel drawer
+xdotool key space Return
+settle
+count 4
 click "$((L + 43))" 150
 sleep .07
 shot drawer-expanding
@@ -343,6 +346,9 @@ shot outside-close
 [[ -z "$(geometry outside-close panel)" ]]
 "$CLIENT" toggle-cc
 settle
+xdotool key space Return
+settle
+count 4
 xdotool key Escape
 settle
 shot escape
@@ -354,7 +360,7 @@ click "$((R - 86))" 38
 count 0
 settle
 panel empty
-pass "Group expansion, rapid reversal, outside click, Escape and one-click Clear all"
+pass "Drawer opens without activating Clear all; groups, Escape and click-to-clear work"
 "$CLIENT" hide-cc
 settle
 
@@ -377,6 +383,9 @@ pass "A new notification from the same app preserves an in-progress reply"
 notify 'Muted chat' 0 60000 'Mute this conversation app' 'The bell changes popup delivery.' >/dev/null
 settle
 panel before-app-mute
+move "$((R - 68))" 152
+settle
+shot app-mute-hover
 click "$((R - 68))" 152
 settle
 python3 - "$XDG_CONFIG_HOME/yfiton/app-mutes.json" <<'PY'

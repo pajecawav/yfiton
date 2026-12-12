@@ -165,6 +165,7 @@ impl ControlCenter {
 
         let root = gtk::Box::new(gtk::Orientation::Vertical, 10);
         root.add_css_class("control-center");
+        root.set_focusable(true);
         let slide = SlideBin::default();
         slide.set_child(&root);
         win.set_child(Some(&slide));
@@ -274,6 +275,8 @@ impl ControlCenter {
             if !self.win.is_visible() {
                 self.slide.set_offset(f64::from(self.win.width_request()));
             }
+            // Start on the panel itself so Enter or Space can't activate a button.
+            gtk::prelude::GtkWindowExt::set_focus(&self.win, Some(&self.root));
             self.win.present();
             self.slide.animate_to(0.0, 235, || {});
         } else {
@@ -370,6 +373,9 @@ impl ControlCenter {
         *self.media.borrow_mut() = None;
         self.clear_buttons.borrow_mut().clear();
         self.dnd_switches.borrow_mut().clear();
+        if self.is_open() {
+            gtk::prelude::GtkWindowExt::set_focus(&self.win, Some(&self.root));
+        }
         while let Some(child) = self.root.first_child() {
             self.root.remove(&child);
         }
