@@ -60,7 +60,6 @@ pub struct Action {
 pub struct NotifyParams {
     pub applied_id: u32,
     pub app_name: String,
-    #[allow(dead_code)] // used by the CC history (milestone 4)
     /// Kept for the CC history view (milestone 4) and spec parity.
     #[allow(dead_code)]
     pub replaces_id: u32,
