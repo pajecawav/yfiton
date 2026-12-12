@@ -69,8 +69,10 @@
 }
 
 .widget-dnd switch {
-  min-width: 39px;
+  /* GtkSwitch gives the thumb half the track width and its full height. */
+  min-width: 46px;
   min-height: 23px;
+  padding: 0;
   background: @yf_card;
   border: 1px solid #59617e;
   border-radius: 20px;
@@ -84,9 +86,10 @@
 }
 
 .widget-dnd switch slider {
-  min-width: 17px;
-  min-height: 17px;
+  min-width: 19px;
+  min-height: 19px;
   margin: 2px;
+  padding: 0;
   border: none;
   border-radius: 20px;
   background: @yf_secondary;
