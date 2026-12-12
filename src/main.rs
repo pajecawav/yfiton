@@ -7,6 +7,7 @@ mod dbus_server;
 mod delivery;
 mod desktop;
 mod icons;
+mod media_widget;
 mod mpris;
 mod notification_window;
 mod params;

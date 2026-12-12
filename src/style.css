@@ -386,11 +386,45 @@ button.inline-reply-button:not(:disabled):hover {
   font-weight: 700;
 }
 
+.media-picker > button {
+  min-height: 20px;
+  min-width: 22px;
+  padding: 0;
+  border-color: transparent;
+  background: transparent;
+}
+
+.media-picker-menu contents {
+  background: @yf_panel;
+  border: 1px solid @yf_border;
+  border-radius: 9px;
+  padding: 5px;
+}
+
+.control-center .media-picker-menu button.selected {
+  color: @yf_accent;
+}
+
+.media-source,
+.media-timeline,
 .media-subtitle,
 .volume-value,
 .widget-inhibitors {
   color: @yf_muted;
   font-size: 12px;
+}
+
+.media-timeline scale {
+  padding: 0 4px;
+}
+
+.media-timeline scale slider {
+  min-width: 12px;
+  min-height: 12px;
+  margin: -4px;
+  background: @yf_accent;
+  border: none;
+  box-shadow: none;
 }
 
 .control-center scale highlight {

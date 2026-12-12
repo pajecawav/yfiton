@@ -79,6 +79,13 @@ Rules match an exact desktop entry or app name. The first match wins;
 `ignore` drops the notification entirely. Run `yfiton-client reload`
 to apply rules to incoming notifications.
 
+### Media controls
+
+Include `"mpris"` in the `widgets` list to show one media card. It follows
+the playing source by default; the player menu can pin another source.
+The position slider appears when the player supplies track length and
+supports seeking.
+
 ## Status
 
 Implemented: notification hints, urgency timeouts, synchronous
@@ -90,8 +97,8 @@ buttons-grid, menubar, calendar, backlight, MPRIS, PulseAudio volume),
 inline body images, scripting, control API and client, packaging, DnD
 persistence.
 
-Remaining vs swaync: per-app volume rows, event-driven MPRIS updates
-(currently 1s snapshots), and a notification grouping toggle.
+Remaining vs swaync: per-app volume rows, MPRIS shuffle/repeat controls,
+and a notification grouping toggle.
 
 ## License
 

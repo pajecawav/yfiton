@@ -12,6 +12,7 @@ use gtk4_layer_shell::{Edge, KeyboardMode, Layer, LayerShell};
 
 use crate::config::{ButtonDef, Config, WidgetConfig};
 use crate::dbus_server::{CLOSED_DISMISSED, DbusCommand, SharedState, UiEvent};
+use crate::media_widget::MediaWidget;
 use crate::mpris::PlayerInfo;
 use crate::notification_window::{
     CardActions, HistoryMeta, NotiArea, build_card, icon_button, layer, output_geometry,
@@ -119,7 +120,7 @@ pub struct ControlCenter {
     count: RefCell<Option<gtk::Label>>,
     clear_buttons: RefCell<Vec<gtk::Button>>,
     dnd_switches: RefCell<Vec<gtk::Switch>>,
-    mpris_box: RefCell<Option<gtk::Box>>,
+    media: RefCell<Option<Rc<MediaWidget>>>,
     players: RefCell<Vec<PlayerInfo>>,
     pulse: Option<PulseHandle>,
     volume: RefCell<Option<VolumeWidget>>,
@@ -180,7 +181,7 @@ impl ControlCenter {
             count: RefCell::default(),
             clear_buttons: RefCell::default(),
             dnd_switches: RefCell::default(),
-            mpris_box: RefCell::default(),
+            media: RefCell::default(),
             players: RefCell::default(),
             volume: RefCell::default(),
             volume_state: RefCell::default(),
@@ -344,7 +345,7 @@ impl ControlCenter {
         *self.history.borrow_mut() = None;
         *self.count.borrow_mut() = None;
         *self.volume.borrow_mut() = None;
-        *self.mpris_box.borrow_mut() = None;
+        *self.media.borrow_mut() = None;
         self.clear_buttons.borrow_mut().clear();
         self.dnd_switches.borrow_mut().clear();
         while let Some(child) = self.root.first_child() {
@@ -394,10 +395,11 @@ impl ControlCenter {
                 }
                 "volume" => self.build_volume(),
                 "mpris" => {
-                    let players = gtk::Box::new(gtk::Orientation::Vertical, 7);
-                    *self.mpris_box.borrow_mut() = Some(players.clone());
-                    self.render_players();
-                    players.upcast()
+                    let media = MediaWidget::new();
+                    media.update_players(&self.players.borrow());
+                    let widget = media.root.clone().upcast();
+                    *self.media.borrow_mut() = Some(media);
+                    widget
                 }
                 unknown => {
                     eprintln!("yfiton: unknown widget '{unknown}' skipped");
@@ -868,23 +870,10 @@ impl ControlCenter {
     }
 
     pub fn handle_mpris(&self, players: Vec<PlayerInfo>) {
+        if let Some(media) = self.media.borrow().as_ref() {
+            media.update_players(&players);
+        }
         *self.players.borrow_mut() = players;
-        self.render_players();
-    }
-
-    fn render_players(&self) {
-        let widget = self.mpris_box.borrow();
-        let Some(container) = widget.as_ref() else {
-            return;
-        };
-        while let Some(child) = container.first_child() {
-            container.remove(&child);
-        }
-        let players = self.players.borrow();
-        container.set_visible(!players.is_empty());
-        for player in players.iter() {
-            container.append(&mpris_row(player));
-        }
     }
 }
 
@@ -1025,73 +1014,4 @@ impl VolumeWidget {
         });
         self.label.set_text(&format!("{}%", state.percent));
     }
-}
-
-fn mpris_row(player: &PlayerInfo) -> gtk::Box {
-    let row = gtk::Box::new(gtk::Orientation::Horizontal, 8);
-    row.add_css_class("widget-mpris-player");
-    if let Some(art) = &player.art_path
-        && let Ok(texture) = gtk::gdk::Texture::from_file(&gtk::gio::File::for_path(art))
-    {
-        let image = gtk::Image::from_paintable(Some(&texture));
-        image.set_pixel_size(40);
-        image.add_css_class("widget-mpris-album-art");
-        row.append(&image);
-    }
-    let titles = gtk::Box::new(gtk::Orientation::Vertical, 2);
-    titles.set_valign(gtk::Align::Center);
-    titles.set_hexpand(true);
-    for (text, class) in [
-        (
-            if player.title.is_empty() {
-                &player.identity
-            } else {
-                &player.title
-            },
-            "media-title",
-        ),
-        (
-            if player.artist.is_empty() {
-                &player.identity
-            } else {
-                &player.artist
-            },
-            "media-subtitle",
-        ),
-    ] {
-        let label = gtk::Label::new(Some(text));
-        label.set_ellipsize(pango::EllipsizeMode::End);
-        label.set_xalign(0.0);
-        label.add_css_class(class);
-        titles.append(&label);
-    }
-    row.append(&titles);
-    let (icon, label, method) = if player.playing {
-        ("media-playback-pause-symbolic", "Pause", "Pause")
-    } else {
-        ("media-playback-start-symbolic", "Play", "Play")
-    };
-    for (icon, label, method, enabled) in [
-        (
-            "media-skip-backward-symbolic",
-            "Previous track",
-            "Previous",
-            player.can_prev,
-        ),
-        (icon, label, method, player.can_play_pause),
-        (
-            "media-skip-forward-symbolic",
-            "Next track",
-            "Next",
-            player.can_next,
-        ),
-    ] {
-        let button = icon_button(icon, label);
-        button.set_valign(gtk::Align::Center);
-        button.set_sensitive(enabled);
-        let bus = player.bus.clone();
-        button.connect_clicked(move |_| crate::mpris::player_command(&bus, method));
-        row.append(&button);
-    }
-    row
 }

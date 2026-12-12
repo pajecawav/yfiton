@@ -469,6 +469,46 @@ count 14
 clear
 pass "Concurrent Notify, reload, Close latest and clear"
 
+printf '{"widgets":["title","dnd","mpris","notifications"]}\n' > "$XDG_CONFIG_HOME/yfiton/config.json"
+"$CLIENT" reload
+"$CLIENT" show-cc
+settle
+shot media-idle
+python3 "$ROOT/scripts/mpris-test-player.py" Stream Paused false > "$T/media-stream.log" 2>&1 &
+PIDS+=("$!")
+stream_pid="$!"
+python3 "$ROOT/scripts/mpris-test-player.py" Music Playing true > "$T/media-music.log" 2>&1 &
+PIDS+=("$!")
+settle
+panel media-playing
+click 1200 179
+sleep .25
+click 1200 179
+sleep .25
+grep -q '^Pause ' "$T/media-music.log"
+grep -q '^Play ' "$T/media-music.log"
+click 1050 212
+settle
+grep -q "^SetPosition ('/test/track', " "$T/media-music.log"
+click 1236 145
+settle
+shot media-player-menu
+click 1200 257
+settle
+shot media-stream
+click 1200 179
+sleep .25
+grep -q '^Play ' "$T/media-stream.log"
+click 1050 212
+settle
+! grep -q '^SetPosition ' "$T/media-stream.log"
+kill "$stream_pid"
+settle
+click 1200 179
+sleep .25
+[[ "$(grep -c '^Pause ' "$T/media-music.log")" == 2 ]]
+pass "Media reacts to playback and player changes, supports selection, and seeks only when offered"
+
 if grep -E 'panicked|Gtk-CRITICAL|Gtk-ERROR|GLib-GObject-CRITICAL|Theme parser error|\*\*\* BUG \*\*\*|Failed to initialize layer surface' "$T/yfiton.log"; then
     exit 1
 fi
