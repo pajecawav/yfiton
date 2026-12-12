@@ -95,6 +95,11 @@ collapse the group. Clicking the body of the top card runs that
 notification's default action if it has one, even when the group is
 collapsed. This keeps click-to-focus available from the collapsed view.
 
+Set `"hide_on_action": false` in your `config.json` to keep the center open
+while acting on several notifications, for example when marking emails as
+read. Run `yfiton-client reload` to apply the change. Individual notifications
+still follow their usual dismissal rules.
+
 ### Notification delivery
 
 Use the bell on a history card to mute pop-ups from that application for

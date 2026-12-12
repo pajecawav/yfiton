@@ -637,18 +637,16 @@ impl ControlCenter {
         focus: Option<&gtk::Widget>,
     ) -> Group {
         let root = gtk::Box::new(gtk::Orientation::Vertical, 0);
-        let actions = CardActions {
-            before_invoke: Some(Rc::new({
-                let center = Rc::downgrade(self);
-                move || {
-                    if let Some(center) = center.upgrade() {
-                        center.set_visibility(false);
-                    }
-                }
-            })),
-            ..self.actions.clone()
-        };
         let cfg = self.cfg.borrow();
+        let mut actions = self.actions.clone();
+        if cfg.hide_on_action {
+            let center = Rc::downgrade(self);
+            actions.before_invoke = Some(Rc::new(move || {
+                if let Some(center) = center.upgrade() {
+                    center.set_visibility(false);
+                }
+            }));
+        }
         let cards: Vec<_> = items
             .iter()
             .map(|param| {
@@ -684,6 +682,7 @@ impl ControlCenter {
             .collect();
 
         let top = &items[0];
+        cards[0].widget.set_sensitive(true);
         if items.len() == 1 {
             root.append(&cards[0].widget);
             return Group { root, cards };
@@ -748,8 +747,10 @@ impl ControlCenter {
 
         let rest = gtk::Box::new(gtk::Orientation::Vertical, 6);
         rest.add_css_class("notification-group-rest");
-        rest.set_sensitive(expanded);
+        // Cards are reused across groups. Set sensitivity on each card so a
+        // collapsed card can be explicitly enabled when it becomes the top one.
         for card in &cards[1..] {
+            card.widget.set_sensitive(expanded);
             rest.append(&card.widget);
         }
         let rows = vertical_revealer(&rest, expanded);
@@ -762,6 +763,7 @@ impl ControlCenter {
         }));
         toggle.connect_toggled({
             let center = Rc::downgrade(self);
+            let rest_cards: Vec<_> = cards[1..].iter().map(|card| card.widget.clone()).collect();
             move |button| {
                 let open = button.is_active();
                 if let Some(center) = center.upgrade() {
@@ -776,7 +778,9 @@ impl ControlCenter {
                 } else {
                     "pan-end-symbolic"
                 }));
-                rest.set_sensitive(open);
+                for card in &rest_cards {
+                    card.set_sensitive(open);
+                }
                 rows.set_reveal_child(open);
                 stack.set_reveal_child(!open);
             }

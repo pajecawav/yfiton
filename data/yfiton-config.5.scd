@@ -30,6 +30,12 @@ JSON configuration. Unknown fields are rejected. Top-level fields are optional.
 
 *control_center_width* (int, default 408)
 
+*hide_on_action* (boolean, default true)
+	Hide the control center when invoking a notification action from
+	history. Set to false to handle several notifications without reopening
+	the center. This setting does not affect whether the notification
+	itself is dismissed.
+
 *text_empty* (string, default "No notifications")
 
 *widgets* (array of strings)

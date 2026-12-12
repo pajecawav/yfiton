@@ -365,6 +365,32 @@ pass "Drawer opens without activating Clear all; groups, Escape and click-to-cle
 settle
 
 "$CLIENT" show-cc
+older="$(notify Mail 0 60000 'First email' 'One of two unread messages.' mark-read 'Mark as read')"
+newer="$(notify Mail 0 60000 'Second email' 'Another unread message.' mark-read 'Mark as read')"
+count 2
+printf '{"hide_on_action":false}\n' > "$XDG_CONFIG_HOME/yfiton/config.json"
+"$CLIENT" reload
+settle
+panel before-mark-read
+click "$((L + 180))" 273
+await_signal ActionInvoked "$newer" "'mark-read'"
+count 1
+settle
+panel after-first-mark-read
+click "$((L + 180))" 233
+await_signal ActionInvoked "$older" "'mark-read'"
+count 0
+settle
+panel after-second-mark-read
+xdotool key Escape
+settle
+shot after-mail-escape
+[[ -z "$(geometry after-mail-escape panel)" ]]
+printf '{}\n' > "$XDG_CONFIG_HOME/yfiton/config.json"
+"$CLIENT" reload
+pass "History action buttons can dismiss two emails without closing the drawer"
+
+"$CLIENT" show-cc
 id="$(notify Chat 0 60000 'Question' 'Reply from the history.' inline-reply Send)"
 settle
 click 946 228

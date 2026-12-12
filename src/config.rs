@@ -128,6 +128,8 @@ pub struct Config {
     /// Popup shell layer: overlay (default), top, bottom, background
     /// (swaync: notification-window-layer)
     pub notification_window_layer: String,
+    /// Hide the control center when a notification action is invoked.
+    pub hide_on_action: bool,
     /// Text shown when there are no notifications (swaync: text-empty)
     pub text_empty: String,
     /// Ordered widget names rendered in the control center.
@@ -152,6 +154,7 @@ impl Default for Config {
             control_center_width: 408,
             control_center_layer: "top".to_string(),
             notification_window_layer: "overlay".to_string(),
+            hide_on_action: true,
             text_empty: "No notifications".to_string(),
             widgets: vec![
                 "title".to_string(),
