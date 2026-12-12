@@ -59,6 +59,7 @@ export GDK_BACKEND=wayland
 
 WAYLAND_DEBUG=client "$BIN" > "$T/yfiton.log" 2>&1 &
 PIDS+=("$!")
+daemon_pid="$!"
 for _ in {1..100}; do
     if "$CLIENT" count > /dev/null 2>&1; then break; fi
     sleep .05
@@ -501,7 +502,10 @@ sleep .25
 grep -q '^Play ' "$T/media-stream.log"
 click 1050 212
 settle
-! grep -q '^SetPosition ' "$T/media-stream.log"
+if grep -q '^SetPosition ' "$T/media-stream.log"; then
+    echo "A non-seekable player received SetPosition" >&2
+    exit 1
+fi
 kill "$stream_pid"
 settle
 click 1200 179
@@ -509,6 +513,53 @@ sleep .25
 [[ "$(grep -c '^Pause ' "$T/media-music.log")" == 2 ]]
 pass "Media reacts to playback and player changes, supports selection, and seeks only when offered"
 
+"$CLIENT" hide-cc
+"$CLIENT" waybar > "$T/waybar.jsonl" 2> "$T/waybar.log" &
+PIDS+=("$!")
+waybar_state() {
+    local alt="$1" text="$2" class="$3" line
+    for _ in {1..40}; do
+        line="$(tail -n1 "$T/waybar.jsonl")"
+        if [[ "$line" == *"\"alt\":\"$alt\""* && "$line" == *"\"text\":\"$text\""* &&
+              "$line" == *"\"$class\""* ]]; then
+            return 0
+        fi
+        sleep .05
+    done
+    echo "Expected Waybar state: alt=$alt, text='$text', class=$class; got: $line" >&2
+    return 1
+}
+waybar_state bell '' 'class'
+id="$(notify Mail 0 60000 'Unread' 'Appears in Waybar.')"
+waybar_state bell ' 1' unread
+notify Mail "$id" 60000 'Updated unread' 'Still one entry.' >/dev/null
+notify Mail 0 60000 'Another unread' '' >/dev/null
+waybar_state bell ' 2' unread
+api CloseNotification u "$id"
+waybar_state bell ' 1' unread
+"$CLIENT" dnd-on
+waybar_state dnd ' 1' dnd
+"$CLIENT" toggle-cc
+waybar_state dnd '' open
+count 1
+settle
+click 1223 90
+waybar_state bell '' open
+"$CLIENT" hide-cc
+"$CLIENT" dnd-on
+waybar_state dnd '' dnd
+pass "Waybar streams the unread badge and DnD state; opening the center marks history read"
+
 if grep -E 'panicked|Gtk-CRITICAL|Gtk-ERROR|GLib-GObject-CRITICAL|Theme parser error|\*\*\* BUG \*\*\*|Failed to initialize layer surface' "$T/yfiton.log"; then
     exit 1
 fi
+
+kill "$daemon_pid"
+wait "$daemon_pid" || true
+waybar_state offline '' offline
+"$BIN" > "$T/yfiton-restarted.log" 2>&1 &
+PIDS+=("$!")
+waybar_state dnd '' dnd
+"$CLIENT" dnd-off
+waybar_state bell '' 'class'
+pass "The Waybar stream reconnects after the isolated daemon restarts"

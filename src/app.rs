@@ -40,9 +40,6 @@ pub fn run() {
         );
         load_theme(&theme);
         let shared = Arc::new(SharedState::new());
-        shared
-            .dnd
-            .store(config::load_dnd(), std::sync::atomic::Ordering::Relaxed);
         let (ui_tx, ui_rx) = async_channel::unbounded::<UiEvent>();
         let cmd_tx = dbus_server::spawn(ui_tx.clone(), shared.clone());
 

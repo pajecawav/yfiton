@@ -22,6 +22,11 @@ yfiton-client - control the yfiton notification daemon
 *count*
 	Print the number of live notifications.
 
+*waybar*
+	Stream Waybar JSON on stdout. The unread count includes history
+	notifications received with the control center closed and resets
+	when opened. Output also reflects Do Not Disturb and daemon availability.
+
 *close-all*, *close-latest*
 	Dismiss notifications.
 

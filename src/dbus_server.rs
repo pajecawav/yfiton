@@ -8,9 +8,13 @@ use std::sync::{Arc, Mutex};
 
 use zbus::blocking::connection::Builder;
 use zbus::interface;
+use zbus::object_server::SignalEmitter;
 use zbus::zvariant::Value;
 
 use crate::params::NotifyParams;
+
+const CONTROL_NAME: &str = "io.github.pajecawav.yfiton.cc";
+const CONTROL_PATH: &str = "/io/github/pajecawav/yfiton/cc";
 
 /// Reason codes from the freedesktop notification spec.
 pub const CLOSED_EXPIRED: u32 = 1;
@@ -31,14 +35,33 @@ pub struct SharedState {
     /// Live notification ids (swaync: notification_ids).
     pub notification_ids: Mutex<HashSet<u32>>,
     app_mutes: Mutex<HashMap<String, i64>>,
+    // Unread history entries, Do Not Disturb, and drawer visibility.
+    status: Mutex<(u32, bool, bool)>,
 }
 
 impl SharedState {
     pub fn new() -> Self {
+        let dnd = crate::config::load_dnd();
         Self {
+            dnd: AtomicBool::new(dnd),
             app_mutes: Mutex::new(crate::config::load_app_mutes()),
+            status: Mutex::new((0, dnd, false)),
             ..Self::default()
         }
+    }
+
+    pub fn update_status(&self, unread: u32) -> bool {
+        let mut status = self.status.lock().unwrap();
+        let next = (
+            unread,
+            self.dnd.load(Ordering::Relaxed),
+            self.control_center_visible.load(Ordering::Relaxed),
+        );
+        if *status == next {
+            return false;
+        }
+        *status = next;
+        true
     }
 
     pub fn is_inhibited(&self) -> bool {
@@ -96,6 +119,7 @@ pub enum UiEvent {
 
 /// Commands the GTK main loop pushes to the D-Bus thread.
 pub enum DbusCommand {
+    StatusChanged,
     EmitClosed {
         id: u32,
         reason: u32,
@@ -322,6 +346,14 @@ impl Control {
         self.shared.notification_ids.lock().unwrap().len() as u32
     }
 
+    /// Unread history entries, Do Not Disturb, and drawer visibility.
+    fn get_status(&self) -> (u32, bool, bool) {
+        *self.shared.status.lock().unwrap()
+    }
+
+    #[zbus(signal)]
+    async fn status_changed(emitter: &SignalEmitter<'_>) -> zbus::Result<()>;
+
     fn get_inhibitors(&self) -> Vec<String> {
         self.shared
             .inhibitors
@@ -366,10 +398,10 @@ pub fn spawn(
                 };
                 let conn = Builder::session()?
                     .name("org.freedesktop.Notifications")?
-                    .name("io.github.pajecawav.yfiton.cc")?
+                    .name(CONTROL_NAME)?
                     .serve_at("/org/freedesktop/Notifications", iface)?
                     .serve_at(
-                        "/io/github/pajecawav/yfiton/cc",
+                        CONTROL_PATH,
                         Control {
                             ui: ui_loop.clone(),
                             cmd: cmd_control,
@@ -382,6 +414,15 @@ pub fn spawn(
                     let path = "/org/freedesktop/Notifications";
                     let iface_name = "org.freedesktop.Notifications";
                     match cmd {
+                        DbusCommand::StatusChanged => {
+                            conn.emit_signal(
+                                None::<&str>,
+                                CONTROL_PATH,
+                                CONTROL_NAME,
+                                "StatusChanged",
+                                &(),
+                            )?;
+                        }
                         DbusCommand::Dismiss { id, reason } => {
                             // UI-driven full dismissal (swaync
                             // request_dismiss_notification): close the popup,

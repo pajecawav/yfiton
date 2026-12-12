@@ -25,6 +25,7 @@ use crate::volume::{PulseHandle, VolumeState};
 struct Store {
     // Newest first. Pointer identity distinguishes replacements with the same ID.
     entries: Vec<Arc<NotifyParams>>,
+    unread: HashSet<u32>,
 }
 
 impl Store {
@@ -33,6 +34,7 @@ impl Store {
             return false;
         };
         self.entries.remove(index);
+        self.unread.remove(&id);
         true
     }
 
@@ -259,6 +261,7 @@ impl ControlCenter {
         }
         self.root.set_sensitive(open);
         if open {
+            self.store.borrow_mut().unread.clear();
             self.popups.hide_for_drawer();
             self.resize();
             self.sync_history();
@@ -285,6 +288,14 @@ impl ControlCenter {
                     }
                 });
         }
+        self.publish_status();
+    }
+
+    fn publish_status(&self) {
+        let unread = self.store.borrow().unread.len() as u32;
+        if self.shared.update_status(unread) {
+            let _ = self.actions.dbus.send(DbusCommand::StatusChanged);
+        }
     }
 
     pub fn handle_event(self: &Rc<Self>, event: &UiEvent) {
@@ -296,15 +307,19 @@ impl ControlCenter {
                 ..
             } => {
                 let mut store = self.store.borrow_mut();
+                let was_unread = replace.is_some_and(|id| store.unread.contains(&id));
                 let removed = replace.is_some_and(|id| store.remove(id));
                 if *cc_add {
+                    if !self.is_open() && (!removed || was_unread) {
+                        store.unread.insert(param.applied_id);
+                    }
                     store.entries.insert(0, param.clone());
                 }
                 removed || *cc_add
             }
             UiEvent::Close { id } => self.store.borrow_mut().remove(*id),
             UiEvent::CloseAll => {
-                self.store.borrow_mut().entries.clear();
+                *self.store.borrow_mut() = Store::default();
                 true
             }
             UiEvent::CcVisibility { visible } => {
@@ -317,6 +332,7 @@ impl ControlCenter {
             }
             UiEvent::DndChanged => {
                 self.sync_dnd(self.shared.dnd.load(Ordering::Relaxed));
+                self.publish_status();
                 false
             }
             UiEvent::CloseLatest => {
@@ -330,8 +346,11 @@ impl ControlCenter {
             }
             _ => false,
         };
-        if dirty && self.is_open() {
-            self.sync_history();
+        if dirty {
+            self.publish_status();
+            if self.is_open() {
+                self.sync_history();
+            }
         }
     }
 
@@ -492,6 +511,7 @@ impl ControlCenter {
                     if center.shared.dnd.swap(state, Ordering::Relaxed) != state {
                         crate::config::save_dnd(state);
                         center.sync_dnd(state);
+                        center.publish_status();
                     }
                 }
             }

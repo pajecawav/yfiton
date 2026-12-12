@@ -86,6 +86,29 @@ the playing source by default; the player menu can pin another source.
 The position slider appears when the player supplies track length and
 supports seeking.
 
+### Waybar indicator
+
+Add `"custom/yfiton"` to one of your Waybar module lists and add this
+module to `config.jsonc` (the bell icons use a Nerd Font):
+
+```jsonc
+"custom/yfiton": {
+  "exec": "yfiton-client waybar",
+  "return-type": "json",
+  "format": "{icon}{text}",
+  "format-icons": { "bell": "󰂚", "dnd": "󰂛", "offline": "󰂜" },
+  "on-click": "yfiton-client toggle-cc",
+  "on-click-right": "yfiton-client toggle-dnd",
+  "exec-on-event": false,
+  "restart-interval": 2
+}
+```
+
+The count includes unread history entries. Opening the center clears the
+badge while keeping those entries in history. The bell reflects Do Not
+Disturb, and the stream follows the daemon when it restarts. Use
+`#custom-yfiton.unread`, `.dnd`, `.open`, and `.offline` to style its states.
+
 ## Status
 
 Implemented: notification hints, urgency timeouts, synchronous
