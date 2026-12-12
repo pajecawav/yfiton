@@ -57,6 +57,28 @@ if it contains a global reset such as `* { all: unset; }`.
 Use `~/.config/yfiton/theme.css` for overrides written for the current
 layout. Run `yfiton-client reload` after adding, editing, or removing it.
 
+### Notification delivery
+
+Use the bell on a history card to mute pop-ups from that application for
+an hour. The mute survives a daemon restart; click the bell again to end
+it early. Notifications still go to history, and critical pop-ups can
+still appear. Explicit `ignore` and `history-only` rules always apply.
+
+For permanent rules, add `notification_rules` to your `config.json`:
+
+```json
+{
+  "notification_rules": [
+    {"app": "org.telegram.desktop", "delivery": "history-only"},
+    {"app": "Battery Monitor", "delivery": "popup-only"}
+  ]
+}
+```
+
+Rules match an exact desktop entry or app name. The first match wins;
+`ignore` drops the notification entirely. Run `yfiton-client reload`
+to apply rules to incoming notifications.
+
 ## Status
 
 Implemented: notification hints, urgency timeouts, synchronous

@@ -54,6 +54,12 @@ JSON configuration. Unknown fields are rejected. Top-level fields are optional.
 	  }
 	}
 
+*notification_rules* (array)
+	Ordered rules for delivery by application. Each rule has an *app* key
+	(exact desktop entry or application name) and a *delivery* value:
+	"history-only", "popup-only", or "ignore". The first match wins.
+	Popup-only notifications still respect Do Not Disturb.
+
 *scripts* (array)
 	Notification scripts run via sh -c with SWAYNC_* environment
 	variables (SwayNotificationCenter compatible). Each script has an

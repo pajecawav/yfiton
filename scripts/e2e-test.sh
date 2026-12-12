@@ -209,6 +209,8 @@ id="$(notify Test 0 60000 'Swipe me' 'Dragging should not open the app.' default
 settle
 card swipe
 move "$((L + 160))" "$((Y + 56))"
+sleep .16
+shot popup-hover
 xdotool mousedown 1
 move "$((L + 198))" "$((Y + 56))"
 sleep .08
@@ -250,6 +252,35 @@ shot inhibited
 "$CLIENT" remove-inhibitor e2e >/dev/null
 clear
 pass "Do not disturb, critical bypass and inhibitors"
+
+mkdir -p "$XDG_CONFIG_HOME/yfiton"
+cat > "$XDG_CONFIG_HOME/yfiton/config.json" <<'JSON'
+{
+  "notification_rules": [
+    {"app": "Quiet", "delivery": "history-only"},
+    {"app": "Indicator", "delivery": "popup-only"},
+    {"app": "Noise", "delivery": "ignore"}
+  ]
+}
+JSON
+"$CLIENT" reload
+settle
+notify Quiet 0 60000 'Quiet by rule' 'Keeps a history entry.' >/dev/null
+notify Noise 0 60000 'Ignored by rule' 'Does not enter history.' >/dev/null
+count 1
+settle
+shot filtered
+[[ -z "$(geometry filtered card)" ]]
+id="$(notify Indicator 0 700 'Popup only' 'Nothing stays after expiry.')"
+count 2
+settle
+card popup-only
+await_signal NotificationClosed "$id" 1
+count 1
+clear
+printf '{}\n' > "$XDG_CONFIG_HOME/yfiton/config.json"
+"$CLIENT" reload
+pass "Reloadable history-only, popup-only and ignore rules"
 
 notify Calendar 0 60000 'Design review' 'Tomorrow at 10:30 in Studio 2.' >/dev/null
 notify Firefox 0 60000 'Download complete' 'Research notes.pdf saved to Downloads.' >/dev/null
@@ -324,6 +355,35 @@ clear
 settle
 pass "A new notification from the same app preserves an in-progress reply"
 
+"$CLIENT" show-cc
+notify 'Muted chat' 0 60000 'Mute this conversation app' 'The bell changes popup delivery.' >/dev/null
+settle
+panel before-app-mute
+click "$((R - 68))" 152
+settle
+python3 - "$XDG_CONFIG_HOME/yfiton/app-mutes.json" <<'PY'
+import json
+import sys
+import time
+
+with open(sys.argv[1]) as file:
+    expires = json.load(file)["Muted chat"]
+assert 3590 <= expires - time.time() <= 3600
+PY
+"$CLIENT" hide-cc
+settle
+notify 'Muted chat' 0 60000 'Muted by application' 'Still in the history.' >/dev/null
+count 2
+settle
+shot app-muted
+[[ -z "$(geometry app-muted card)" ]]
+notify-send -a 'Muted chat' -u critical 'Critical while muted' 'The popup still reaches the user.'
+count 3
+settle
+card app-muted-critical
+clear
+pass "Mute pop-ups for an hour from a history card; urgent still reaches the screen"
+
 # The client consumes the exact token sent over D-Bus, then asks the
 # compositor to focus an existing window. No direct focus command is used
 # after clicking the notification.
@@ -389,6 +449,9 @@ swaymsg '[title="Other window"] focus' >/dev/null
 "$CLIENT" show-cc
 id="$(notify Focus 0 60000 'Focus from history' 'Open the existing window.' default Open)"
 settle
+move 980 183
+sleep .16
+shot history-hover
 click 980 183
 count 0
 settle

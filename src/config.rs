@@ -2,6 +2,9 @@ use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::path::PathBuf;
 
+use crate::delivery::{DeliveryRule, NotificationRule};
+use crate::params::NotifyParams;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "kebab-case")]
 pub enum ImageVisibility {
@@ -131,6 +134,8 @@ pub struct Config {
     pub widgets: Vec<String>,
     /// Typed per-widget options keyed by widget name.
     pub widget_config: HashMap<String, WidgetConfig>,
+    /// Ordered, first-match delivery rules.
+    pub notification_rules: Vec<NotificationRule>,
     /// Notification scripts (SWAYNC_* env compatible).
     pub scripts: Vec<Script>,
 }
@@ -154,6 +159,7 @@ impl Default for Config {
                 "notifications".to_string(),
             ],
             widget_config: HashMap::new(),
+            notification_rules: Vec::new(),
             scripts: Vec::new(),
         }
     }
@@ -200,6 +206,18 @@ pub fn set_current(cfg: &Config) {
     *GLOBAL.write().unwrap() = Some(cfg.clone());
 }
 
+pub fn notification_rule(param: &NotifyParams) -> Option<DeliveryRule> {
+    let config = GLOBAL.read().unwrap();
+    config
+        .as_ref()?
+        .notification_rules
+        .iter()
+        .find(|rule| {
+            !rule.app.is_empty() && (rule.app == param.name_id || rule.app == param.app_name)
+        })
+        .map(|rule| rule.delivery)
+}
+
 /// Daemon state persistence (DnD flag), a file-based replacement for
 /// swaync's gsettings key.
 fn state_path() -> Option<PathBuf> {
@@ -226,4 +244,22 @@ pub fn save_dnd(dnd: bool) {
         let _ = std::fs::create_dir_all(dir);
     }
     let _ = std::fs::write(path, format!("{{\"dnd\": {dnd}}}"));
+}
+
+pub fn load_app_mutes() -> HashMap<String, i64> {
+    state_path()
+        .and_then(|path| std::fs::read(path.with_file_name("app-mutes.json")).ok())
+        .and_then(|data| serde_json::from_slice(&data).ok())
+        .unwrap_or_default()
+}
+
+pub fn save_app_mutes(mutes: &HashMap<String, i64>) -> std::io::Result<()> {
+    let Some(path) = state_path() else {
+        return Ok(());
+    };
+    let path = path.with_file_name("app-mutes.json");
+    let temp = path.with_extension("json.tmp");
+    std::fs::create_dir_all(path.parent().unwrap())?;
+    std::fs::write(&temp, serde_json::to_vec(mutes)?)?;
+    std::fs::rename(temp, path)
 }

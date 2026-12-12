@@ -14,7 +14,7 @@ use crate::config::{ButtonDef, Config, WidgetConfig};
 use crate::dbus_server::{CLOSED_DISMISSED, DbusCommand, SharedState, UiEvent};
 use crate::mpris::PlayerInfo;
 use crate::notification_window::{
-    CardActions, NotiArea, build_card, icon_button, layer, output_geometry,
+    CardActions, HistoryMeta, NotiArea, build_card, icon_button, layer, output_geometry,
 };
 use crate::params::NotifyParams;
 use crate::slide_bin::SlideBin;
@@ -58,6 +58,7 @@ struct HistoryCard {
     param: Arc<NotifyParams>,
     widget: SlideBin,
     time: gtk::Label,
+    mute: gtk::Button,
 }
 
 struct History {
@@ -631,11 +632,21 @@ impl ControlCenter {
                     card
                 } else {
                     let time = gtk::Label::new(Some(&time_text(param.time, now())));
-                    let widget = build_card(param, &cfg, &actions, Some(&time));
+                    let mute = self.build_app_mute(param);
+                    let widget = build_card(
+                        param,
+                        &cfg,
+                        &actions,
+                        Some(HistoryMeta {
+                            time: &time,
+                            mute: &mute,
+                        }),
+                    );
                     HistoryCard {
                         param: param.clone(),
                         widget,
                         time,
+                        mute,
                     }
                 }
             })
@@ -748,9 +759,49 @@ impl ControlCenter {
             for group in history.rows.values() {
                 for card in &group.cards {
                     card.time.set_text(&time_text(card.param.time, now));
+                    self.render_app_mute(&card.mute, &card.param, now);
                 }
             }
         }
+    }
+
+    fn build_app_mute(self: &Rc<Self>, param: &Arc<NotifyParams>) -> gtk::Button {
+        let button = gtk::Button::from_icon_name("preferences-system-notifications-symbolic");
+        button.add_css_class("icon-button");
+        button.add_css_class("app-mute");
+        button.set_sensitive(!param.name_id.is_empty());
+        self.render_app_mute(&button, param, now());
+        button.connect_clicked({
+            let center = Rc::downgrade(self);
+            let param = param.clone();
+            move |_| {
+                if let Some(center) = center.upgrade() {
+                    center.shared.toggle_app_mute(&param.name_id, now());
+                    center.refresh_times();
+                }
+            }
+        });
+        button
+    }
+
+    fn render_app_mute(&self, button: &gtk::Button, param: &NotifyParams, now: i64) {
+        let muted = self.shared.app_muted_until(&param.name_id, now).is_some();
+        let (icon, label) = if muted {
+            button.add_css_class("muted");
+            (
+                "notifications-disabled-symbolic",
+                format!("Unmute pop-ups from {}", param.display_name),
+            )
+        } else {
+            button.remove_css_class("muted");
+            (
+                "preferences-system-notifications-symbolic",
+                format!("Mute pop-ups from {} for 1 hour", param.display_name),
+            )
+        };
+        button.set_icon_name(icon);
+        button.set_tooltip_text(Some(&label));
+        button.update_property(&[gtk::accessible::Property::Label(&label)]);
     }
 
     fn build_volume(self: &Rc<Self>) -> gtk::Widget {

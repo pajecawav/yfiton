@@ -429,11 +429,16 @@ impl CardActions {
     }
 }
 
+pub struct HistoryMeta<'a> {
+    pub time: &'a gtk::Label,
+    pub mute: &'a gtk::Button,
+}
+
 pub fn build_card(
     param: &Arc<NotifyParams>,
     cfg: &Config,
     actions: &CardActions,
-    time: Option<&gtk::Label>,
+    history: Option<HistoryMeta<'_>>,
 ) -> SlideBin {
     let slide = SlideBin::default();
     let outer = gtk::Box::new(gtk::Orientation::Vertical, 0);
@@ -448,7 +453,7 @@ pub fn build_card(
     let meta = gtk::Box::new(gtk::Orientation::Horizontal, 8);
     meta.add_css_class("notification-meta");
     meta.set_height_request(24);
-    meta.set_margin_end(31);
+    meta.set_margin_end(if history.is_some() { 60 } else { 31 });
     let icon = gtk::Image::new();
     icons::set_notification_image(&icon, param, cfg.image_visibility);
     if icon.storage_type() != gtk::ImageType::Empty {
@@ -472,9 +477,9 @@ pub fn build_card(
         urgent.add_css_class("urgent-label");
         meta.append(&urgent);
     }
-    if let Some(time) = time {
-        time.add_css_class("notification-time");
-        meta.append(time);
+    if let Some(history) = &history {
+        history.time.add_css_class("notification-time");
+        meta.append(history.time);
     }
     let close = icon_button("window-close-symbolic", "Dismiss notification");
     close.add_css_class("close-button");
@@ -499,7 +504,7 @@ pub fn build_card(
     {
         match segment {
             Segment::Text(text) => {
-                let lines = if time.is_some() || index > 0 { 3 } else { 5 };
+                let lines = if history.is_some() || index > 0 { 3 } else { 5 };
                 content.append(&text_label(text, "body", lines));
             }
             Segment::Image(src) => {
@@ -530,7 +535,14 @@ pub fn build_card(
     // Keep interactive controls out of the default button's focus/gesture
     // subtree; pressing Close or writing a reply never opens the app.
     let main = gtk::Overlay::new();
-    main.add_overlay(&close);
+    let controls = gtk::Box::new(gtk::Orientation::Horizontal, 3);
+    controls.set_valign(gtk::Align::Start);
+    controls.set_halign(gtk::Align::End);
+    if let Some(history) = history {
+        controls.append(history.mute);
+    }
+    controls.append(&close);
+    main.add_overlay(&controls);
     card.append(&main);
     if param.default_action.is_some() {
         let button = gtk::Button::new();

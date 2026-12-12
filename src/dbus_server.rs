@@ -30,11 +30,39 @@ pub struct SharedState {
     pub inhibitors: Mutex<HashSet<String>>,
     /// Live notification ids (swaync: notification_ids).
     pub notification_ids: Mutex<HashSet<u32>>,
+    app_mutes: Mutex<HashMap<String, i64>>,
 }
 
 impl SharedState {
+    pub fn new() -> Self {
+        Self {
+            app_mutes: Mutex::new(crate::config::load_app_mutes()),
+            ..Self::default()
+        }
+    }
+
     pub fn is_inhibited(&self) -> bool {
         !self.inhibitors.lock().unwrap().is_empty()
+    }
+
+    pub fn app_muted_until(&self, app: &str, now: i64) -> Option<i64> {
+        self.app_mutes
+            .lock()
+            .unwrap()
+            .get(app)
+            .copied()
+            .filter(|until| *until > now)
+    }
+
+    pub fn toggle_app_mute(&self, app: &str, now: i64) {
+        let mut mutes = self.app_mutes.lock().unwrap();
+        mutes.retain(|_, until| *until > now);
+        if mutes.remove(app).is_none() {
+            mutes.insert(app.to_owned(), now + 3600);
+        }
+        if let Err(error) = crate::config::save_app_mutes(&mutes) {
+            eprintln!("yfiton: could not save app mutes: {error}");
+        }
     }
 }
 
@@ -154,7 +182,7 @@ impl Notifications {
             self.noti_id.fetch_add(1, Ordering::Relaxed) + 1
         };
 
-        let param = NotifyParams::parse(
+        let mut param = NotifyParams::parse(
             id,
             app_name,
             replaces_id,
@@ -176,35 +204,35 @@ impl Notifications {
             sync_id.and_then(|key| synchronous.get(key).copied())
         };
 
-        // Floating popup policy.
-        let mut show_floating = true;
-        if self.shared.control_center_visible.load(Ordering::Relaxed) {
-            show_floating = false;
-        }
-        let bypass_dnd = param.bypass_dnd();
-        if !bypass_dnd && (self.shared.dnd.load(Ordering::Relaxed) || self.shared.is_inhibited()) {
-            show_floating = false;
-        }
+        let popups_blocked = self.shared.control_center_visible.load(Ordering::Relaxed)
+            || (!param.bypass_dnd()
+                && (self.shared.dnd.load(Ordering::Relaxed) || self.shared.is_inhibited()));
+        let delivery = crate::delivery::decide(
+            &param,
+            crate::config::notification_rule(&param),
+            self.shared
+                .app_muted_until(&param.name_id, param.time)
+                .is_some(),
+            popups_blocked,
+        );
 
-        let ignore_cc = param.ignore_cc();
-
-        let added = show_floating || !ignore_cc;
         if let Some(replaced) = replace {
             ids.remove(&replaced);
         }
-        if added {
+        if delivery.popup || delivery.history {
             ids.insert(id);
             if let Some(key) = sync_id {
                 synchronous.insert(key.clone(), id);
             }
-        }
-        if added || replace.is_some() {
+            param.transient = !delivery.history;
             self.send_ui(UiEvent::Notify {
                 param: Arc::new(param),
-                floating: show_floating,
-                cc_add: !ignore_cc,
+                floating: delivery.popup,
+                cc_add: delivery.history,
                 replace,
             });
+        } else if let Some(id) = replace {
+            self.send_ui(UiEvent::Close { id });
         }
 
         id

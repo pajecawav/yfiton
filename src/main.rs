@@ -4,6 +4,7 @@ mod app;
 mod config;
 mod control_center;
 mod dbus_server;
+mod delivery;
 mod desktop;
 mod icons;
 mod mpris;

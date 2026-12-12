@@ -39,7 +39,7 @@ pub fn run() {
             gtk::STYLE_PROVIDER_PRIORITY_USER,
         );
         load_theme(&theme);
-        let shared = Arc::new(SharedState::default());
+        let shared = Arc::new(SharedState::new());
         shared
             .dnd
             .store(config::load_dnd(), std::sync::atomic::Ordering::Relaxed);

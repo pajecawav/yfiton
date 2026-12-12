@@ -139,7 +139,7 @@
   background: @yf_card;
   border: 1px solid @yf_border;
   border-radius: 12px;
-  padding: 8px 10px 9px;
+  padding: 4px 5px 5px;
   color: @yf_text;
 }
 
@@ -177,7 +177,7 @@
 }
 
 .notification-content {
-  padding: 0 2px 4px;
+  padding: 4px 7px 8px;
 }
 
 .summary {
@@ -222,7 +222,12 @@
 
 .notification-actions,
 .inline-reply {
-  margin-top: 6px;
+  margin: 6px 5px 0;
+}
+
+.notification-actions:last-child,
+.inline-reply:last-child {
+  margin-bottom: 4px;
 }
 
 .control-center button,
@@ -292,10 +297,21 @@ button.notification-default-action {
   color: @yf_text;
 }
 
-.notification button.close-button {
+.notification button.close-button,
+.notification button.app-mute {
+  margin: 4px 5px 0;
   min-width: 24px;
   min-height: 24px;
   color: @yf_muted;
+}
+
+.notification button.app-mute {
+  margin-left: 0;
+  margin-right: 0;
+}
+
+.notification button.app-mute.muted {
+  color: @yf_accent;
 }
 
 .inline-reply-entry {
