@@ -60,6 +60,14 @@ if it contains a global reset such as `* { all: unset; }`.
 Use `~/.config/yfiton/theme.css` for overrides written for the current
 layout. Run `yfiton-client reload` after adding, editing, or removing it.
 
+### Notification groups
+
+In SwayNC, clicking a collapsed notification stack expands it. In yfiton,
+click the group header (the arrow, app name, and count) to expand or
+collapse the group. Clicking the body of the top card runs that
+notification's default action if it has one, even when the group is
+collapsed. This keeps click-to-focus available from the collapsed view.
+
 ### Notification delivery
 
 Use the bell on a history card to mute pop-ups from that application for
