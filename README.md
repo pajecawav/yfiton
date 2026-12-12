@@ -45,18 +45,19 @@ PulseAudio client processes (`pactl`, `pacat`) with a virtual sink.
 
 ### Manjaro x86_64: download a package
 
-Open the latest successful [`main` run of CI](https://github.com/pajecawav/yfiton/actions/workflows/ci.yml?query=branch%3Amain+is%3Asuccess)
-and download `yfiton-manjaro-x86_64` under **Artifacts**. Unzip it and run
-these commands from the extracted directory:
+Open the latest successful [CI run](https://github.com/pajecawav/yfiton/actions/workflows/ci.yml)
+for a version tag (such as `v0.2.0`) and download `yfiton-manjaro-x86_64`
+under **Artifacts**. Unzip it and run these commands from the extracted
+directory:
 
 ```sh
 sudo pacman -Syu
 sudo pacman -U ./yfiton-*-x86_64.pkg.tar.zst
 ```
 
-The package is built on Manjaro Stable. The download also contains the
-source archive used for the build. If the artifact has expired, run
-the **CI** workflow again on `main` from the Actions tab.
+The package is built on Manjaro Stable and comes with its source archive.
+Push a `v*` tag to build a new package. Pushes to `main` and pull requests
+run the usual checks without building a package.
 
 ### Build from source
 
