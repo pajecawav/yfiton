@@ -44,18 +44,20 @@ JSON configuration. Unknown fields are rejected. Top-level fields are optional.
 	Per-widget options keyed by widget name, each carrying a "type"
 	discriminator, e.g.:
 
-	{
-	  "widgets": ["title", "dnd", "notifications", "buttons-grid"],
-	  "widget_config": {
-	    "title": { "type": "title", "format": "Notifications" },
-	    "buttons-grid": {
-	      "type": "buttons-grid",
-	      "buttons": [
-	        { "label": "Lock", "command": "swaylock" }
-	      ]
-	    }
-	  }
-	}
+```
+{
+  "widgets": ["title", "dnd", "notifications", "buttons-grid"],
+  "widget_config": {
+    "title": { "type": "title", "format": "Notifications" },
+    "buttons-grid": {
+      "type": "buttons-grid",
+      "buttons": [
+        { "label": "Lock", "command": "swaylock" }
+      ]
+    }
+  }
+}
+```
 
 *notification_rules* (array)
 	Ordered rules for delivery by application. Each rule has an *app* key
