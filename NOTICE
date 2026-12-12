@@ -1,0 +1,16 @@
+yfiton is a Rust port of SwayNotificationCenter, originally written by
+Erik Reider and the SwayNotificationCenter contributors:
+https://github.com/ErikReider/SwayNotificationCenter
+
+The port is based on pajecawav's SwayNotificationCenter fork at
+18522c2ab8078e7ee5f44434968efa102192512c:
+https://github.com/pajecawav/SwayNotificationCenter/commit/18522c2ab8078e7ee5f44434968efa102192512c
+Its upstream base is b8017a4d1a53debdf0e8766628fb80357eae31e7:
+https://github.com/ErikReider/SwayNotificationCenter/commit/b8017a4d1a53debdf0e8766628fb80357eae31e7
+
+Beginning on 2026-10-11, pajecawav ported the daemon and control center
+from Vala to Rust, reworked the interface and configuration, and added
+yfiton-specific features.
+
+yfiton is distributed under the GNU General Public License, version 3
+only (GPL-3.0-only), without warranty. See LICENSE for the full text.

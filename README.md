@@ -165,4 +165,7 @@ grouping toggle.
 
 ## License
 
-GPL-3.0-only (this project is a port of GPL-3.0 licensed code).
+[GPL-3.0-only](LICENSE). yfiton is a Rust port of
+[SwayNotificationCenter](https://github.com/ErikReider/SwayNotificationCenter)
+by Erik Reider and its contributors. See [NOTICE](NOTICE) for the source
+revisions and a summary of the changes.

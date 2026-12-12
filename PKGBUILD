@@ -34,6 +34,7 @@ package() {
   install -Dm644 "$srcdir/yfiton-client.1" "$pkgdir/usr/share/man/man1/yfiton-client.1"
   install -Dm644 "$srcdir/yfiton-config.5" "$pkgdir/usr/share/man/man5/yfiton-config.5"
   install -Dm644 LICENSE "$pkgdir/usr/share/licenses/yfiton/LICENSE"
+  install -Dm644 NOTICE "$pkgdir/usr/share/doc/yfiton/NOTICE"
   install -Dm644 README.md "$pkgdir/usr/share/doc/yfiton/README.md"
 
   install -d "$pkgdir/usr/share/dbus-1/services" "$pkgdir/usr/lib/systemd/user"
