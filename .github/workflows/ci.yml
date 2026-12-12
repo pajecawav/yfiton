@@ -13,13 +13,13 @@ jobs:
     steps:
       - name: Install deps
         run: |
-          pacman -Syu --noconfirm git gtk4 libadwaita gtk4-layer-shell
+          pacman -Syu --noconfirm git gtk4 libadwaita gtk4-layer-shell libpulse xorg-server-xvfb xorg-xauth
       - name: Install Rust
         uses: dtolnay/rust-toolchain@stable
         with:
           components: clippy, rustfmt
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
       - name: Build
         run: cargo build --verbose
       - name: Clippy
@@ -27,4 +27,4 @@ jobs:
       - name: Rustfmt
         run: cargo fmt --check
       - name: Tests
-        run: cargo test --verbose
+        run: xvfb-run -a env GDK_BACKEND=x11 cargo test --verbose
