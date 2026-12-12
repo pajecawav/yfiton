@@ -5,6 +5,10 @@ A Wayland notification daemon and control center in Rust, based on
 Clicking a notification action supplies the app with a user-initiated
 xdg-activation token it can use to focus its window.
 
+<p align="center">
+  <img src="assets/yfiton-demo.png" width="100%" alt="yfiton’s default theme: notification pop-ups with actions next to the notification center with grouped history and a Do Not Disturb toggle">
+</p>
+
 ## Stack
 
 - GTK4 / libadwaita via [gtk4-rs](https://gtk-rs.org/)
