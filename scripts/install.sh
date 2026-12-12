@@ -33,4 +33,4 @@ echo "  $UNIT_DIR/yfiton.service"
 echo
 echo "remember: only one daemon may own org.freedesktop.Notifications;"
 echo "stop your current notification daemon (swaync) before starting yfiton."
-echo "config: ~/.config/yfiton/config.json, theme: ~/.config/yfiton/style.css"
+echo "config: ~/.config/yfiton/config.json, theme: ~/.config/yfiton/theme.css"

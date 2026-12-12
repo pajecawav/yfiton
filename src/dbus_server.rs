@@ -39,19 +39,16 @@ impl SharedState {
 }
 
 /// Events the D-Bus server pushes to the GTK main loop.
-#[allow(clippy::large_enum_variant)]
 pub enum UiEvent {
     /// New/replaced notification. `floating` shows a popup, `cc_add`
     /// inserts into the control-center store. `replace` is the old id
     /// being replaced (semantics of swaync's new_notification).
     Notify {
-        param: NotifyParams,
+        param: Arc<NotifyParams>,
         floating: bool,
         cc_add: bool,
         replace: Option<u32>,
     },
-    /// Silently hide a floating popup (notification stays alive in the CC).
-    RemoveFloating { id: u32 },
     /// Fully dismiss: hide popup, drop from the CC store, forget the id.
     Close { id: u32 },
     /// Fully dismiss everything (control center "Clear All" / client).
@@ -66,7 +63,7 @@ pub enum UiEvent {
     CloseLatest,
     /// DND toggled through the control API while the UI is open; lets the
     /// CC switches follow the state they didn't originate.
-    DndChanged { state: bool },
+    DndChanged,
 }
 
 /// Commands the GTK main loop pushes to the D-Bus thread.
@@ -147,16 +144,15 @@ impl Notifications {
         hints: HashMap<String, Value<'_>>,
         expire_timeout: i32,
     ) -> u32 {
-        // swaync id semantics: only generate a fresh id when there is
-        // nothing to replace; never return 0.
-        let mut id = replaces_id;
-        let mut current = self.noti_id.load(Ordering::Relaxed);
-        if replaces_id == 0 || replaces_id > current {
-            current += 1;
-            self.noti_id.store(current, Ordering::Relaxed);
-            id = current;
-        }
-        let id = id.max(1);
+        // Publish the UI event under the same lock as its ID mutation so
+        // Notify and Clear All cannot leave the UI and daemon out of sync.
+        let mut ids = self.shared.notification_ids.lock().unwrap();
+        let explicit_replace = ids.contains(&replaces_id);
+        let id = if explicit_replace {
+            replaces_id
+        } else {
+            self.noti_id.fetch_add(1, Ordering::Relaxed) + 1
+        };
 
         let param = NotifyParams::parse(
             id,
@@ -171,16 +167,14 @@ impl Notifications {
         );
 
         // Which notification (if any) does this one replace?
-        let mut replace = 0;
-        if id == replaces_id {
-            replace = replaces_id;
-        } else if let Some(syn) = param.synchronous.as_ref().filter(|s| !s.is_empty()) {
-            let mut syn_ids = self.synchronous_ids.lock().unwrap();
-            if let Some(r_id) = syn_ids.get(syn) {
-                replace = *r_id;
-            }
-            syn_ids.insert(syn.clone(), id);
-        }
+        let mut synchronous = self.synchronous_ids.lock().unwrap();
+        synchronous.retain(|_, id| ids.contains(id));
+        let sync_id = param.synchronous.as_ref().filter(|key| !key.is_empty());
+        let replace = if explicit_replace {
+            Some(id)
+        } else {
+            sync_id.and_then(|key| synchronous.get(key).copied())
+        };
 
         // Floating popup policy.
         let mut show_floating = true;
@@ -194,60 +188,37 @@ impl Notifications {
 
         let ignore_cc = param.ignore_cc();
 
-        if show_floating || !ignore_cc {
-            let ev = UiEvent::Notify {
-                param,
+        let added = show_floating || !ignore_cc;
+        if let Some(replaced) = replace {
+            ids.remove(&replaced);
+        }
+        if added {
+            ids.insert(id);
+            if let Some(key) = sync_id {
+                synchronous.insert(key.clone(), id);
+            }
+        }
+        if added || replace.is_some() {
+            self.send_ui(UiEvent::Notify {
+                param: Arc::new(param),
                 floating: show_floating,
                 cc_add: !ignore_cc,
-                replace: (replace > 0).then_some(replace),
-            };
-            self.send_ui(ev);
-        } else if replace > 0 {
-            // Neither shown nor stored: drop whatever the old id was.
-            self.send_ui(UiEvent::RemoveFloating { id: replace });
-        }
-
-        let added = show_floating || !ignore_cc;
-        if added || replace > 0 {
-            let mut ids = self.shared.notification_ids.lock().unwrap();
-            if replace > 0 {
-                ids.remove(&replace);
-            }
-            if added {
-                ids.insert(id);
-            }
+                replace,
+            });
         }
 
         id
     }
 
-    /// swaync control-center / client behavior: dismiss every live
-    /// notification with the given reason.
-    fn dismiss_all(&self, reason: u32) {
-        let ids: Vec<u32> = self
-            .shared
-            .notification_ids
-            .lock()
-            .unwrap()
-            .drain()
-            .collect();
-        if ids.is_empty() {
-            return;
-        }
-        self.send_ui(UiEvent::CloseAll);
-        for id in ids {
-            let _ = self.cmd.send(DbusCommand::EmitClosed { id, reason });
-        }
-    }
-
     fn close_notification(&self, id: u32) {
-        // swaync: full dismiss through the API, reason CLOSED_BY_CLOSENOTIFICATION.
-        self.send_ui(UiEvent::Close { id });
-        let _ = self.cmd.send(DbusCommand::EmitClosed {
-            id,
-            reason: CLOSED_API,
-        });
-        self.shared.notification_ids.lock().unwrap().remove(&id);
+        let mut ids = self.shared.notification_ids.lock().unwrap();
+        if ids.remove(&id) {
+            self.send_ui(UiEvent::Close { id });
+            let _ = self.cmd.send(DbusCommand::EmitClosed {
+                id,
+                reason: CLOSED_API,
+            });
+        }
     }
 
     fn get_server_information(&self) -> (String, String, String, String) {
@@ -284,7 +255,7 @@ impl Control {
         let next = !self.shared.dnd.load(Ordering::Relaxed);
         self.shared.dnd.store(next, Ordering::Relaxed);
         crate::config::save_dnd(next);
-        let _ = self.ui.send_blocking(UiEvent::DndChanged { state: next });
+        let _ = self.ui.send_blocking(UiEvent::DndChanged);
         next
     }
 
@@ -292,7 +263,7 @@ impl Control {
     fn set_dnd(&self, state: bool) -> bool {
         self.shared.dnd.store(state, Ordering::Relaxed);
         crate::config::save_dnd(state);
-        let _ = self.ui.send_blocking(UiEvent::DndChanged { state });
+        let _ = self.ui.send_blocking(UiEvent::DndChanged);
         state
     }
 
@@ -387,8 +358,13 @@ pub fn spawn(
                             // UI-driven full dismissal (swaync
                             // request_dismiss_notification): close the popup,
                             // emit the signal, forget the id.
-                            let _ = ui_loop.send_blocking(UiEvent::Close { id });
-                            shared_loop.notification_ids.lock().unwrap().remove(&id);
+                            {
+                                let mut ids = shared_loop.notification_ids.lock().unwrap();
+                                if !ids.remove(&id) {
+                                    continue;
+                                }
+                                let _ = ui_loop.send_blocking(UiEvent::Close { id });
+                            }
                             conn.emit_signal(
                                 None::<&str>,
                                 path,
@@ -398,23 +374,23 @@ pub fn spawn(
                             )?;
                         }
                         DbusCommand::DismissAll { reason } => {
-                            let ids: Vec<u32> = shared_loop
-                                .notification_ids
-                                .lock()
-                                .unwrap()
-                                .drain()
-                                .collect();
-                            if !ids.is_empty() {
-                                let _ = ui_loop.send_blocking(UiEvent::CloseAll);
-                                for id in ids {
-                                    conn.emit_signal(
-                                        None::<&str>,
-                                        path,
-                                        iface_name,
-                                        "NotificationClosed",
-                                        &(id, reason),
-                                    )?;
+                            let ids: Vec<u32> = {
+                                let mut live = shared_loop.notification_ids.lock().unwrap();
+                                if live.is_empty() {
+                                    continue;
                                 }
+                                let ids = live.drain().collect();
+                                let _ = ui_loop.send_blocking(UiEvent::CloseAll);
+                                ids
+                            };
+                            for id in ids {
+                                conn.emit_signal(
+                                    None::<&str>,
+                                    path,
+                                    iface_name,
+                                    "NotificationClosed",
+                                    &(id, reason),
+                                )?;
                             }
                         }
                         DbusCommand::EmitClosed { id, reason } => {

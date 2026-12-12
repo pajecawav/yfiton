@@ -141,13 +141,13 @@ impl Default for Config {
             timeout: 10,
             timeout_low: 5,
             timeout_critical: 0,
-            notification_window_width: 500,
-            notification_icon_size: 64,
+            notification_window_width: 396,
+            notification_icon_size: 20,
             image_visibility: ImageVisibility::WhenAvailable,
-            control_center_width: 426,
+            control_center_width: 408,
             control_center_layer: "top".to_string(),
             notification_window_layer: "overlay".to_string(),
-            text_empty: "No Notifications".to_string(),
+            text_empty: "No notifications".to_string(),
             widgets: vec![
                 "title".to_string(),
                 "dnd".to_string(),
@@ -168,7 +168,7 @@ pub fn config_path() -> PathBuf {
 }
 
 pub fn css_path() -> PathBuf {
-    config_path().parent().unwrap().join("style.css")
+    config_path().parent().unwrap().join("theme.css")
 }
 
 pub fn load() -> Config {

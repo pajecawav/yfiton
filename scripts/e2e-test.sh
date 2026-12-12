@@ -1,511 +1,411 @@
 #!/usr/bin/env bash
-# yfiton end-to-end test suite.
-#
-# Boots the real daemon inside an isolated rig (own D-Bus session, own
-# XDG_RUNTIME_DIR, headless sway) with the DEFAULT theme (predictable
-# colors) and drives it like a user would:
-#   - the spec D-Bus API (Notify / CloseNotification / signals),
-#   - real pointer clicks (swaymsg cursor) on cards, close buttons,
-#     action buttons and the inline-reply entry,
-#   - real keyboard input (wtype) for Escape and typing a reply,
-#   - the control API through yfiton-client,
-# and verifies state via yfiton-client, monitored signals and screenshots
-# (card/panel geometry detected by pixel scanning).
-#
-# Usage: scripts/e2e-test.sh [workdir]   (default /tmp/opencode/yfiton-e2e)
-
+# Real mouse and keyboard events in Sway nested inside a private Xvfb.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
-T="${1:-/tmp/opencode/yfiton-e2e}"
+if [[ ${1:-} != --session ]]; then
+    BASE="${1:-/tmp/opencode/yfiton-e2e}"
+    mkdir -p "$BASE"
+    T="$(mktemp -d "$(cd "$BASE" && pwd)/run.XXXXXX")"
+    echo "Artifacts: $T"
+    cat > "$T/bus.conf" <<'EOF'
+<!DOCTYPE busconfig PUBLIC "-//freedesktop//DTD D-Bus Bus Configuration 1.0//EN" "http://www.freedesktop.org/standards/dbus/1.0/busconfig.dtd">
+<busconfig>
+  <type>session</type>
+  <listen>unix:tmpdir=/tmp</listen>
+  <policy context="default">
+    <allow send_destination="*" eavesdrop="true"/>
+    <allow eavesdrop="true"/>
+    <allow own="*"/>
+  </policy>
+</busconfig>
+EOF
+    exec xvfb-run -a -s '-screen 0 1280x720x24' dbus-run-session \
+        --config-file="$T/bus.conf" -- "$0" --session "$T"
+fi
+
+T="$2"
 BIN="${YFITON_BIN:-$ROOT/target/debug/yfiton}"
 CLIENT="${YFITON_CLIENT:-$ROOT/target/debug/yfiton-client}"
-
-if [[ ! -x "$BIN" || ! -x "$CLIENT" ]]; then
-  echo "binaries not found; run cargo build first ($BIN, $CLIENT)" >&2
-  exit 1
+export XDG_RUNTIME_DIR="$T/runtime" XDG_CONFIG_HOME="$T/config" PULSE_SERVER="unix:$T/runtime/pulse"
+export GTK_A11Y=none GSK_RENDERER=cairo WLR_BACKENDS=x11 WLR_X11_OUTPUTS=1 WLR_RENDERER=pixman
+unset WAYLAND_DISPLAY SWAYSOCK
+mkdir -m 700 "$XDG_RUNTIME_DIR" "$XDG_CONFIG_HOME"
+if [[ ${YFITON_REDUCED_MOTION:-0} == 1 ]]; then
+    mkdir -p "$XDG_CONFIG_HOME/gtk-4.0"
+    printf '[Settings]\ngtk-enable-animations=false\n' > "$XDG_CONFIG_HOME/gtk-4.0/settings.ini"
 fi
-
-mkdir -p "$T"
-rm -rf "$T/xdg" "$T/config"
-mkdir -p "$T/xdg" "$T/config/yfiton"
-chmod 700 "$T/xdg"
-rm -f "$T"/*.png "$T"/*.log "$T"/action.out 2>/dev/null || true
-
-cat > "$T/sway-config" <<'EOF'
-font monospace 10
+cat > "$T/sway.conf" <<'EOF'
 output * bg #1e1e2e solid_color
-bar { mode invisible }
+xwayland disable
+focus_on_window_activation smart
+focus_follows_mouse no
 EOF
 
-# --- screenshot analysis helpers (default theme => known colors) --------
-# sway background is rgb(30,30,46); the card is rgba(48,48,48,.8) blended
-# over it (~44,44,48); the inline-reply entry is solid rgb(38,38,38).
-cat > "$T/analyze.py" <<'PYEOF'
-import sys, json
-from PIL import Image
-
-path, mode = sys.argv[1], sys.argv[2]
-img = Image.open(path).convert("RGB")
-W, H = img.size
-BG = (30, 30, 46)
-
-def diff(c, b):
-    return abs(c[0]-b[0]) + abs(c[1]-b[1]) + abs(c[2]-b[2])
-
-def find_card():
-    # newest popup: anchored top-right; find the topmost row that has a
-    # solid run of non-background pixels in the right quadrant
-    for y in range(4, 560):
-        xs = [x for x in range(max(4, W-460), W-2) if diff(img.getpixel((x, y)), BG) >= 24]
-        if len(xs) >= 40:
-            l, r = min(xs), max(xs)
-            if r - l < 150:
-                continue
-            cx = (l + r) // 2
-            b = y
-            run = 0
-            for yy in range(y, H-2):
-                if diff(img.getpixel((cx, yy)), BG) >= 24:
-                    b = yy
-                    run = 0
-                else:
-                    run += 1
-                    if run >= 10:
-                        break
-            return [l, y, r, b]
-    return None
-
-def find_panel():
-    # control center: large solid region anchored near the right edge
-    # (the panel keeps a margin, so skip background pixels first; the
-    # panel bg blends to ~41,41,46 = diff 11, so the threshold is low)
-    y = 200
-    x = W - 2
-    while x > W // 2 and diff(img.getpixel((x, y)), BG) < 8:
-        x -= 1
-    right = x
-    while x > W // 2 and diff(img.getpixel((x, y)), BG) >= 8:
-        x -= 1
-    left = x + 1
-    if right - left < 150:
-        return None
-    top = 200
-    while top > 2 and diff(img.getpixel((left + 40, top - 1)), BG) >= 8:
-        top -= 1
-    bot = 200
-    while bot < H - 2 and diff(img.getpixel((left + 40, bot + 1)), BG) >= 8:
-        bot += 1
-    return [left, top, right, bot]
-
-def find_entry(box):
-    # inline-reply entry: solid rgb(38,38,38); excludes the sway bg
-    # (B=46) and the blended card surface (~B=48)
-    if not box:
-        return None
-    l, t, r, b = box
-    pts = []
-    for yy in range(t+6, min(b-6, H-1)):
-        for xx in range(l+6, min(r-6, W-1)):
-            c = img.getpixel((xx, yy))
-            if 33 <= c[0] <= 43 and 33 <= c[1] <= 43 and 33 <= c[2] <= 43:
-                pts.append((xx, yy))
-    if len(pts) < 200:
-        return None
-    xs = [p[0] for p in pts]
-    ys = [p[1] for p in pts]
-    return [min(xs), min(ys), max(xs), max(ys)]
-
-def bright_count(box):
-    if not box:
-        return 0
-    l, t, r, b = box
-    n = 0
-    for yy in range(t, min(b, H-1), 2):
-        for xx in range(l, min(r, W-1), 2):
-            c = img.getpixel((xx, yy))
-            if min(c) > 180:
-                n += 1
-    return n
-
-if mode == "card":
-    print(json.dumps(find_card()))
-elif mode == "panel":
-    print(json.dumps(find_panel()))
-elif mode == "entry":
-    print(json.dumps(find_entry(find_card())))
-elif mode == "panel-bright":
-    print(bright_count(find_panel()))
-PYEOF
-
-# Geometry math on the JSON boxes; bash arithmetic on the "[l, t, r, b]"
-# string is a syntax error (and aborts the enclosing if-block).
-cat > "$T/coord.py" <<'PYEOF2'
-import json, sys
-a = json.loads(sys.argv[1])
-mode = sys.argv[2]
-if mode == "cx":
-    print((a[0] + a[2]) // 2)
-elif mode == "cy":
-    print((a[1] + a[3]) // 2)
-elif mode == "close_x":
-    print(a[2] - 19)
-elif mode == "close_y":
-    print(a[1] + 19)
-elif mode == "btn_x":
-    print(a[0] + (a[2] - a[0]) // 4)
-elif mode == "btn_y":
-    print(a[3] - 18)
-elif mode == "send_x":
-    card = json.loads(sys.argv[3])
-    print(min(a[2] + 34, card[2] - 10))
-elif mode == "clear_x":
-    print(a[2] - 70)
-PYEOF2
-
-# Extract "id<TAB>value" pairs for a signal from the gdbus monitor log.
-cat > "$T/monitor.py" <<'PYEOF'
-import sys, re
-sig = sys.argv[1]
-pat = re.compile(re.escape(sig) + r"\s*\((.*)\)")
-for line in open(sys.argv[2]):
-    m = pat.search(line)
-    if not m:
-        continue
-    body = m.group(1)
-    idx = body.find(",")
-    if idx < 0:
-        continue
-    a = body[:idx].strip()
-    b = body[idx+1:].strip()
-    for pfx in ("uint32 ", "int32 ", "string "):
-        if a.startswith(pfx):
-            a = a[len(pfx):]
-        if b.startswith(pfx):
-            b = b[len(pfx):]
-    a = a.strip().strip("'\"")
-    b = b.strip().strip("'\"")
-    print(f"{a}\t{b}")
-PYEOF
-
-cat > "$T/session.sh" <<EOF
-set -u
-T="$T"
-BIN="$BIN"
-CLIENT="$CLIENT"
-PASS=0
-FAIL=0
-SKIP=0
-FAILED=""
-
-ok()  { echo "PASS: \$1"; PASS=\$((PASS+1)); }
-bad() { echo "FAIL: \$1"; FAIL=\$((FAIL+1)); FAILED="\$FAILED | \$1"; }
-# The headless compositor does not deliver synthetic button events to ANY
-# surface (a plain zenity control proves it), so pointer-driven paths can
-# only be exercised interactively on a real session.
-skip() { echo "SKIP: \$1 (\$2)"; SKIP=\$((SKIP+1)); }
-expect_eq() {  # name expected actual
-  if [ "\$2" = "\$3" ]; then ok "\$1"; else bad "\$1 (expected [\$2] got [\$3])"; fi
-}
-expect_has() {  # name needle haystack
-  case "\$3" in *"\$2"*) ok "\$1" ;; *) bad "\$1 (missing [\$2])" ;; esac
-}
-expect_lacks() {  # name needle haystack
-  case "\$3" in *"\$2"*) bad "\$1 (unexpected [\$2])" ;; *) ok "\$1" ;; esac
-}
-count() { "\$CLIENT" count 2>/dev/null | tail -1; }
-geom() { python3 "\$T/analyze.py" "\$1" "\$2" 2>/dev/null; }
-sig_has() {  # signal id value
-  python3 "\$T/monitor.py" "\$1" "\$T/monitor.log" 2>/dev/null | awk -F'\\t' -v id="\$2" -v v="\$3" '\$1==id && \$2==v' | grep -q .
-}
-shot() { grim "\$T/\$1.png" 2>>"\$T/errors.log" || echo "grim failed for \$1" >> "\$T/errors.log"; }
-click() {  # x y: real pointer click through the compositor
-  swaymsg -s "\$SWAYSOCK" seat seat0 cursor set "\$1" "\$2" >>"\$T/click.log" 2>&1
-  swaymsg -s "\$SWAYSOCK" seat seat0 cursor move 2 2 >>"\$T/click.log" 2>&1
-  sleep 0.25
-  swaymsg -s "\$SWAYSOCK" seat seat0 cursor press button1 >>"\$T/click.log" 2>&1
-  sleep 0.08
-  swaymsg -s "\$SWAYSOCK" seat seat0 cursor release button1 >>"\$T/click.log" 2>&1
-}
-notify() {  # busctl Notify with a known return id; args: replaces_id timeout summary body [actions...]
-  local replace="\$1" timeout="\$2" summary="\$3" body="\$4"
-  shift 4
-  local nargs="\$#"
-  api Notify susssasa{sv}i "E2E" "\$replace" "" "\$summary" "\$body" "\$nargs" "\$@" 0 "\$timeout" 2>>"\$T/notify.log" | tail -1 | awk '{print \$2}' 
-}
-api() { busctl --user call org.freedesktop.Notifications /org/freedesktop/Notifications org.freedesktop.Notifications "\$@"; }
-clean() { "\$CLIENT" close-all >/dev/null 2>&1; sleep 0.6; }
-
-export XDG_RUNTIME_DIR="\$T/xdg"
-export XDG_CONFIG_HOME="\$T/config"
-export XDG_DATA_HOME="\$HOME/.local/share"
-export XDG_DATA_DIRS="/usr/local/share:/usr/share"
-export WLR_BACKENDS=headless
-export WLR_LIBINPUT_NO_DEVICES=1
-export NO_AT_BRIDGE=1
+PIDS=()
+trap 'kill "${PIDS[@]}" 2>/dev/null || true' EXIT
+trap 'echo "Failed at line $LINENO, artifacts in $T" >&2' ERR
+sway -d -c "$T/sway.conf" > "$T/sway.log" 2>&1 &
+PIDS+=("$!")
+for _ in {1..100}; do
+    SWAYSOCK="$(find "$XDG_RUNTIME_DIR" -name 'sway-ipc.*' -print -quit)"
+    [[ -n "$SWAYSOCK" ]] && break
+    sleep .05
+done
+export SWAYSOCK WAYLAND_DISPLAY
+WAYLAND_DISPLAY="$(find "$XDG_RUNTIME_DIR" -type s -name 'wayland-*' -printf '%f\n' -quit)"
+swaymsg output '*' resolution 1280x720 >/dev/null
 export GDK_BACKEND=wayland
-unset WAYLAND_DISPLAY DISPLAY SWAYSOCK 2>/dev/null || true
 
-sway -c "\$T/sway-config" > "\$T/sway.log" 2>&1 &
-SWAY_PID=\$!
-WL_SOCK=""
-for _i in \$(seq 100); do
-  WL_SOCK="\$(ls "\$XDG_RUNTIME_DIR" 2>/dev/null | grep -o 'wayland-[0-9]*' | head -1 || true)"
-  [ -n "\$WL_SOCK" ] && break
-  sleep 0.1
+WAYLAND_DEBUG=client "$BIN" > "$T/yfiton.log" 2>&1 &
+PIDS+=("$!")
+for _ in {1..100}; do
+    if "$CLIENT" count > /dev/null 2>&1; then break; fi
+    sleep .05
 done
-if [ -z "\$WL_SOCK" ]; then echo "RIG FAIL: no wayland socket" >&2; kill \$SWAY_PID 2>/dev/null; exit 1; fi
-export WAYLAND_DISPLAY="\$WL_SOCK"
-export SWAYSOCK="\$(ls "\$XDG_RUNTIME_DIR"/sway-ipc.* 2>/dev/null | head -1 || true)"
-cleanup() { kill \$YF_PID \$SWAY_PID \$MON_PID 2>/dev/null || true; }
-trap cleanup EXIT
+stdbuf -oL gdbus monitor --session --dest org.freedesktop.Notifications > "$T/monitor.log" 2>&1 &
+PIDS+=("$!")
 
-"\$BIN" > "\$T/yfiton.log" 2>&1 &
-YF_PID=\$!
+api() {
+    busctl --user call org.freedesktop.Notifications /org/freedesktop/Notifications \
+        org.freedesktop.Notifications "$@"
+}
+notify() {
+    local app="$1" replace="$2" timeout="$3" summary="$4" body="$5"
+    shift 5
+    api Notify 'susssasa{sv}i' "$app" "$replace" "" "$summary" "$body" "$#" "$@" 0 "$timeout" | awk '{print $2}'
+}
+pass() { printf 'PASS: %s\n' "$*"; }
+count() {
+    local expected="$1"
+    for _ in {1..40}; do
+        if [[ "$("$CLIENT" count)" == "$expected" ]]; then return 0; fi
+        sleep .05
+    done
+    echo "Expected $expected notifications, got $("$CLIENT" count)" >&2
+    return 1
+}
+signal() {
+    grep -Eq "\\.$1 \\(uint32 $2, (uint32 )?$3\\)" "$T/monitor.log"
+}
+await_signal() {
+    for _ in {1..20}; do
+        if signal "$@"; then return 0; fi
+        sleep .05
+    done
+    echo "Missing signal: $*" >&2
+    return 1
+}
+move() { xdotool mousemove "$1" "$2"; }
+click() { move "$1" "$2"; sleep .06; xdotool click 1; }
+settle() { sleep .32; }
+shot() { grim "$T/$1.png"; }
+clear() { "$CLIENT" close-all; count 0; move 25 25; settle; }
 
-OWNED=0
-for _i in \$(seq 80); do
-  if busctl --user status org.freedesktop.Notifications 2>/dev/null | grep -q yfiton; then OWNED=1; break; fi
-  kill -0 \$YF_PID 2>/dev/null || { echo "RIG FAIL: yfiton died"; exit 1; }
-  sleep 0.1
-done
-[ "\$OWNED" = 1 ] || { echo "RIG FAIL: name not owned"; exit 1; }
-
-stdbuf -oL gdbus monitor --session --dest org.freedesktop.Notifications > "\$T/monitor.log" 2>&1 &
-MON_PID=\$!
-sleep 0.5
-
-echo "=== phase A: daemon & spec API ==="
-INFO=\$(api GetServerInformation 2>&1 || true)
-expect_has "A1 server name is yfiton" '"yfiton"' "\$INFO"
-expect_has "A2 server version is 0.2.0" '"0.2.0"' "\$INFO"
-CAPS=\$(api GetCapabilities 2>&1 || true)
-for cap in actions body body-markup persistence inline-reply icon-static; do
-  expect_has "A3 capability \$cap" "\\"\$cap\\"" "\$CAPS"
-done
-expect_lacks "A4 no bogus capabilities" '"sound"' "\$CAPS"
-
-echo "=== phase B: popup lifecycle ==="
-clean
-ID=\$(notify 0 60000 "Popup one" "body text")
-expect_eq "B1 first popup id is 1" "1" "\$ID"
-sleep 0.8
-shot e2e-b1
-CARD=\$(geom "\$T/e2e-b1.png" card)
-[ "\$CARD" != "null" ] && ok "B1 popup card visible on screen" || bad "B1 popup card visible on screen"
-clean
-# default action click on the card surface invokes and dismisses:
-# needs a real pointer (see skip above)
-ID=\$(notify 0 60000 "Click me" "default action" default Activate ok Ok)
-sleep 0.8
-shot e2e-b2
-CARD=\$(geom "\$T/e2e-b2.png" card)
-[ "\$CARD" != "null" ] && ok "B2 card with default action renders" || bad "B2 card with default action renders"
-skip "B2 default-action click invokes+dismisses" "no synthetic buttons in headless sway"
-clean
-# CloseNotification through the API -> reason 3
-ID=\$(notify 0 60000 "To be closed" "api close")
-sleep 0.7
-api CloseNotification u "\$ID" >/dev/null 2>&1 || true
-sleep 0.6
-sig_has NotificationClosed "\$ID" 3 && ok "B3 CloseNotification emits reason 3" || bad "B3 CloseNotification emits reason 3"
-expect_eq "B3 count after api close" "0" "\$(count)"
-# expiry (swaync parity): a normal notification hides its popup and
-# stays in the store WITHOUT a NotificationClosed signal
-ID=\$(notify 0 700 "Short lived" "expires alone")
-sleep 2.0
-shot e2e-b4
-CARD=\$(geom "\$T/e2e-b4.png" card)
-[ "\$CARD" = "null" ] && ok "B4 expired popup left the screen" || bad "B4 expired popup left the screen"
-expect_eq "B4 expired notification kept in store" "1" "\$(count)"
-sig_has NotificationClosed "\$ID" 1 && bad "B4 no closed-signal for kept notification" || ok "B4 no closed-signal for kept notification"
-clean
-# a transient expires fully: signal reason 1 and nothing stored
-if notify-send --help 2>&1 | grep -q print-id; then
-  ID=\$(notify-send -t 700 -e -p -a 'E2E' 'Transient' 'fully gone')
-  sleep 2.0
-  sig_has NotificationClosed "\$ID" 1 && ok "B4 transient emits reason 1" || bad "B4 transient emits reason 1"
-  expect_eq "B4 transient leaves store empty" "0" "\$(count)"
-else
-  skip "B4 transient expiry signal" "notify-send lacks --print-id"
-fi
-# close (X) button click -> reason 2
-ID=\$(notify 0 60000 "Close via X" "hover button")
-sleep 0.8
-shot e2e-b5
-CARD=\$(geom "\$T/e2e-b5.png" card)
-if [ "\$CARD" != "null" ]; then
-  ok "B5 card renders for X-button test"
-  skip "B5 X-button click dismisses with reason 2" "no synthetic buttons in headless sway"
-else
-  bad "B5 card appeared for X test"
-fi
-clean
-
-echo "=== phase C: replaces_id ==="
-ID=\$(notify 0 60000 "Original" "will be replaced")
-sleep 0.7
-ID2=\$(notify "\$ID" 60000 "Replacement" "same id")
-sleep 0.7
-expect_eq "C1 replaces_id keeps one live notification" "1" "\$(count)"
-expect_eq "C1 replaced popup kept its id" "\$ID" "\$ID2"
-api CloseNotification u "\$ID" >/dev/null 2>&1 || true
-sleep 0.6
-sig_has NotificationClosed "\$ID" 3 && ok "C1 close works on replaced id" || bad "C1 close works on replaced id"
-clean
-
-echo "=== phase D: action buttons ==="
-ID=\$(notify 0 60000 "Choose" "two buttons" ok Ok no No)
-sleep 0.9
-shot e2e-d
-CARD=\$(geom "\$T/e2e-d.png" card)
-if [ "\$CARD" != "null" ]; then
-  ok "D1 action card renders"
-  skip "D1 action button click invokes [ok]" "no synthetic buttons in headless sway"
-else
-  bad "D1 card appeared for action test"
-fi
-clean
-
-echo "=== phase E: inline reply ==="
-ID=\$(notify 0 60000 "Reply to me" "type and send" inline-reply Reply ok Ok)
-sleep 0.9
-shot e2e-e
-CARD=\$(geom "\$T/e2e-e.png" card)
-ENTRY=\$(geom "\$T/e2e-e.png" entry)
-if [ "\$CARD" != "null" ] && [ "\$ENTRY" != "null" ]; then
-  ok "E1 inline-reply entry renders"
-  skip "E1 typing+send emits NotificationReplied" "no synthetic buttons in headless sway"
-else
-  bad "E1 card/entry appeared for reply test (card=\$CARD entry=\$ENTRY)"
-fi
-clean
-
-echo "=== phase F: DND and inhibitors ==="
-"\$CLIENT" dnd-on >/dev/null 2>&1
-expect_eq "F1 is-dnd after dnd-on" "true" "\$("\$CLIENT" is-dnd 2>/dev/null | tail -1)"
-notify-send -t 60000 -a 'E2E' 'Silent' 'dnd holds this back'
-sleep 0.9
-shot e2e-f1
-expect_eq "F1 DND stores to CC without popup" "1" "\$(count)"
-CARD=\$(geom "\$T/e2e-f1.png" card)
-[ "\$CARD" = "null" ] && ok "F1 DND shows no card on screen" || bad "F1 DND shows no card on screen"
-notify-send -t 60000 -u critical -a 'E2E' 'Wake up' 'critical bypasses dnd'
-sleep 0.9
-expect_eq "F2 critical bypasses DND (popup shown)" "2" "\$(count)"
-shot e2e-f2
-CARD=\$(geom "\$T/e2e-f2.png" card)
-[ "\$CARD" != "null" ] && ok "F2 critical card visible" || bad "F2 critical card visible"
-clean
-"\$CLIENT" dnd-off >/dev/null 2>&1
-expect_eq "F3 is-dnd after dnd-off" "false" "\$("\$CLIENT" is-dnd 2>/dev/null | tail -1)"
-"\$CLIENT" add-inhibitor rig-lock >/dev/null 2>&1
-notify-send -t 60000 -a 'E2E' 'Inhibited' 'held by inhibitor'
-sleep 0.9
-shot e2e-f4
-CARD=\$(geom "\$T/e2e-f4.png" card)
-[ "\$CARD" = "null" ] && ok "F4 inhibitor suppresses popup" || bad "F4 inhibitor suppresses popup"
-"\$CLIENT" remove-inhibitor rig-lock >/dev/null 2>&1
-notify-send -t 60000 -a 'E2E' 'Released' 'inhibitor gone'
-sleep 0.9
-expect_eq "F4 notification flows after inhibitor removal" "2" "\$(count)"
-clean
-
-echo "=== phase G: control center ==="
-for i in 1 2 3; do notify-send -t 60000 -a "App\$i" "CC item \$i" "body \$i"; done
-sleep 1.0
-"\$CLIENT" show-cc >/dev/null 2>&1
-sleep 1.0
-shot e2e-g1
-PANEL=\$(geom "\$T/e2e-g1.png" panel)
-[ "\$PANEL" != "null" ] && ok "G1 control center visible" || bad "G1 control center visible"
-expect_eq "G1 count is 3" "3" "\$(count)"
-# the list must be dark: a GtkListBox without our CSS falls back to the
-# Adwaita white list background
-DARK=\$(python3 -c "
+geometry() {
+    python3 - "$T/$1.png" "$2" <<'PY'
+import sys
 from PIL import Image
-img = Image.open('\$T/e2e-g1.png').convert('RGB')
-c = img.getpixel((1000, 320))
-print('yes' if max(c) < 120 else 'no: %s' % (c,))" 2>/dev/null)
-expect_eq "G1 CC list is dark (no white Adwaita fallback)" "yes" "\$DARK"
-# Each wtype invocation uploads a fresh virtual keymap and the compositor
-# may swallow the first key event of an invocation, so retry Escape (with
-# a harmless modifier warm-up) until the panel actually closes.
-G2_OK=0
-for _i in 1 2 3 4 5 6; do
-  wtype -k Shift_L >>"\$T/click.log" 2>&1 || true
-  sleep 0.5
-  wtype -k Escape >>"\$T/click.log" 2>&1 || true
-  sleep 1.0
-  shot e2e-g2
-  PANEL=\$(geom "\$T/e2e-g2.png" panel)
-  if [ "\$PANEL" = "null" ]; then G2_OK=1; break; fi
+
+image = Image.open(sys.argv[1]).convert("RGB")
+w, h = image.size
+pixels = image.load()
+if sys.argv[2] == "panel":
+    border = (66, 72, 95)
+    xs = [x for x in range(w // 2, w) if pixels[x, h - 110] == border]
+    if len(xs) >= 2 and xs[-1] - xs[0] > 170:
+        print(xs[0], 8, xs[-1], h - 9)
+else:
+    fills = {(40, 43, 62), (52, 39, 53), (32, 34, 51)}
+    for y in range(8, h // 2):
+        xs = [x for x in range(w // 2, w) if pixels[x, y] in fills]
+        if len(xs) > 160:
+            left = min(x for x in range(w // 2, w) if pixels[x, y + 15] in fills)
+            right = max(x for x in range(w // 2, w) if pixels[x, y + 15] in fills)
+            x = left + 5
+            bottom = y + 15
+            while bottom + 1 < h and pixels[x, bottom + 1] in fills:
+                bottom += 1
+            print(left, y, right, bottom)
+            break
+PY
+}
+card() {
+    local box
+    shot "$1"
+    box="$(geometry "$1" card)"
+    [[ -n "$box" ]]
+    read -r L Y R B <<< "$box"
+}
+panel() {
+    local box
+    shot "$1"
+    box="$(geometry "$1" panel)"
+    [[ -n "$box" ]]
+    read -r L Y R B <<< "$box"
+}
+
+[[ "$(api GetServerInformation)" == *'"yfiton"'* ]]
+[[ "$(api GetCapabilities)" == *'"inline-reply"'* ]]
+pass "D-Bus name and capabilities"
+
+id="$(notify Test 0 60000 'Dismiss via API' 'This popup is also in history.')"
+[[ "$id" == 1 ]]
+settle
+card popup
+api CloseNotification u "$id"
+count 0
+settle
+await_signal NotificationClosed "$id" 3
+shot removed
+[[ -z "$(geometry removed card)" ]]
+pass "Popup appears and disappears after API close"
+
+id="$(notify Test 0 430 'Short-lived' 'It remains in the history.')"
+sleep .85
+count 1
+shot expired
+[[ -z "$(geometry expired card)" ]]
+if signal NotificationClosed "$id" 1; then
+    echo "Unexpected close signal for a notification kept in history" >&2
+    exit 1
+fi
+clear
+id="$(notify-send -p -e -t 430 -a Test Transient 'Does not enter history.')"
+sleep .85
+await_signal NotificationClosed "$id" 1
+count 0
+pass "Normal and transient expiry"
+
+id="$(notify Test 0 60000 'Old content' 'Will be replaced.')"
+[[ "$(notify Test "$id" 60000 'Replacement' 'Same ID.')" == "$id" ]]
+count 1
+settle
+card replacement
+click "$((R - 23))" "$((Y + 19))"
+count 0
+await_signal NotificationClosed "$id" 2
+pass "Replaces ID in place and dismisses by mouse"
+
+id="$(notify Mail 0 60000 'Approval needed' 'Choose how to handle this message.' archive Archive later Later)"
+settle
+card actions
+click "$((L + 65))" "$((B - 23))"
+count 0
+await_signal ActionInvoked "$id" "'archive'"
+pass "Action button invokes the specified action"
+
+id="$(notify Chat 0 60000 'New message' 'Can you make tomorrow?' inline-reply Send)"
+settle
+card reply
+click "$((L + 60))" "$((B - 22))"
+xdotool type --clearmodifiers 'See you tomorrow'
+xdotool key Return
+count 0
+await_signal NotificationReplied "$id" "'See you tomorrow'"
+pass "Inline reply uses real keyboard input"
+
+id="$(notify Test 0 60000 'Swipe me' 'Dragging should not open the app.' default Open)"
+settle
+card swipe
+move "$((L + 160))" "$((Y + 56))"
+xdotool mousedown 1
+move "$((L + 198))" "$((Y + 56))"
+sleep .08
+shot swipe-dragging
+xdotool mouseup 1
+settle
+count 1
+card swipe-restored
+move "$((L + 160))" "$((Y + 56))"
+xdotool mousedown 1
+move "$((L + 30))" "$((Y + 56))"
+sleep .08
+xdotool mouseup 1
+count 0
+settle
+await_signal NotificationClosed "$id" 2
+if signal ActionInvoked "$id" "'default'"; then
+    echo "Swiping invoked the default action" >&2
+    exit 1
+fi
+pass "Short swipe returns; long swipe dismisses without invoking the action"
+
+"$CLIENT" dnd-on >/dev/null
+notify Chat 0 60000 'Quiet delivery' 'Goes straight into history.' >/dev/null
+settle
+count 1
+shot quiet
+[[ -z "$(geometry quiet card)" ]]
+notify-send -a Kernel -u critical 'Storage almost full' '1.2 GB available.'
+settle
+card urgent
+clear
+"$CLIENT" dnd-off >/dev/null
+"$CLIENT" add-inhibitor e2e >/dev/null
+notify Test 0 60000 'Inhibited' 'No popup.' >/dev/null
+settle
+shot inhibited
+[[ -z "$(geometry inhibited card)" ]]
+"$CLIENT" remove-inhibitor e2e >/dev/null
+clear
+pass "Do not disturb, critical bypass and inhibitors"
+
+notify Calendar 0 60000 'Design review' 'Tomorrow at 10:30 in Studio 2.' >/dev/null
+notify Firefox 0 60000 'Download complete' 'Research notes.pdf saved to Downloads.' >/dev/null
+notify Chat 0 60000 'Alex' 'I sent the draft.' >/dev/null
+notify Chat 0 60000 'Mina' 'Can you review the new notification layout?' >/dev/null
+"$CLIENT" show-cc
+sleep .09
+shot drawer-opening
+settle
+panel drawer
+click "$((L + 43))" 150
+sleep .07
+shot drawer-expanding
+settle
+panel drawer-expanded
+python3 - "$T" <<'PY'
+import sys
+from PIL import Image
+from pathlib import Path
+
+def cards(path):
+    image = Image.open(path).convert("RGB")
+    in_card = False
+    runs = 0
+    for y in range(168, image.height - 20):
+        on_card = image.getpixel((1246, y)) == (40, 43, 62)
+        if on_card and not in_card:
+            runs += 1
+        in_card = on_card
+    return runs
+
+directory = Path(sys.argv[1])
+assert cards(directory / "drawer-expanded.png") > cards(directory / "drawer.png")
+PY
+click "$((L + 43))" 150
+click "$((L + 43))" 150
+settle
+panel drawer-reopened-group
+click 480 380
+settle
+shot outside-close
+[[ -z "$(geometry outside-close panel)" ]]
+"$CLIENT" toggle-cc
+settle
+xdotool key Escape
+settle
+shot escape
+[[ -z "$(geometry escape panel)" ]]
+"$CLIENT" show-cc
+settle
+panel drawer-before-clear
+click "$((R - 86))" 38
+count 0
+settle
+panel empty
+pass "Group expansion, rapid reversal, outside click, Escape and one-click Clear all"
+"$CLIENT" hide-cc
+settle
+
+"$CLIENT" show-cc
+id="$(notify Chat 0 60000 'Question' 'Reply from the history.' inline-reply Send)"
+settle
+click 946 228
+xdotool type --clearmodifiers 'Draft survives'
+notify Chat 0 60000 'Another message' 'From the same application.' >/dev/null
+settle
+xdotool key Return
+count 1
+await_signal NotificationReplied "$id" "'Draft survives'"
+clear
+"$CLIENT" hide-cc
+settle
+pass "A new notification from the same app preserves an in-progress reply"
+
+# The client consumes the exact token sent over D-Bus, then asks the
+# compositor to focus an existing window. No direct focus command is used
+# after clicking the notification.
+cat > "$T/focus.py" <<'PY'
+import gi
+gi.require_version("Gtk", "4.0")
+from gi.repository import Gio, Gtk
+
+app = Gtk.Application(application_id="io.github.pajecawav.yfiton.e2e")
+
+def activate(app):
+    target = Gtk.ApplicationWindow(application=app, title="Activation target")
+    other = Gtk.ApplicationWindow(application=app, title="Other window")
+    target.present()
+    other.present()
+    bus = Gio.bus_get_sync(Gio.BusType.SESSION)
+    app.bus = bus
+    tokens = {}
+
+    def signal(bus, sender, path, interface, name, args):
+        note, value = args.unpack()
+        if name == "ActivationToken":
+            tokens[note] = value
+        elif name == "ActionInvoked" and note in tokens:
+            target.get_surface().set_startup_id(tokens.pop(note))
+
+    bus.signal_subscribe("org.freedesktop.Notifications", "org.freedesktop.Notifications",
+                         None, "/org/freedesktop/Notifications", None, Gio.DBusSignalFlags.NONE, signal)
+
+app.connect("activate", activate)
+app.run()
+PY
+WAYLAND_DEBUG=client python3 "$T/focus.py" > "$T/focus.log" 2>&1 &
+PIDS+=("$!")
+
+focused() {
+    swaymsg -t get_tree -r | python3 -c '
+import json, sys
+def visit(node):
+    if node.get("focused"):
+        print(node.get("name"))
+    for child in node.get("nodes", []) + node.get("floating_nodes", []):
+        visit(child)
+visit(json.load(sys.stdin))'
+}
+for _ in {1..40}; do
+    swaymsg '[title="Other window"] focus' > "$T/initial-focus.log" 2>&1 || true
+    [[ "$(focused)" == 'Other window' ]] && break
+    sleep .05
 done
-if [ "\$G2_OK" = 1 ]; then
-  ok "G2 Escape closes control center"
-else
-  # the compositor may swallow virtual-keyboard events indefinitely under
-  # load; this is an environment limitation, not a product regression
-  skip "G2 Escape closes control center" "virtual keyboard race in headless sway"
+[[ "$(focused)" == 'Other window' ]]
+id="$(notify Focus 0 60000 'Focus this app' 'Open the existing window.' default Open)"
+settle
+# Keep the geometry probe predictable over the tiled fixture windows.
+click 965 72
+count 0
+settle
+[[ "$(focused)" == 'Activation target' ]]
+await_signal ActionInvoked "$id" "'default'"
+pass "Popup click transfers compositor focus to the client"
+
+swaymsg '[title="Other window"] focus' >/dev/null
+"$CLIENT" show-cc
+id="$(notify Focus 0 60000 'Focus from history' 'Open the existing window.' default Open)"
+settle
+click 980 183
+count 0
+settle
+[[ "$(focused)" == 'Activation target' ]]
+await_signal ActionInvoked "$id" "'default'"
+pass "History click closes the drawer and transfers compositor focus"
+
+for i in {1..15}; do
+    notify Burst 0 60000 "Event $i" 'A burst should not wedge the UI.' >/dev/null &
+done
+count 15
+"$CLIENT" reload
+"$CLIENT" close-latest
+count 14
+clear
+pass "Concurrent Notify, reload, Close latest and clear"
+
+if grep -E 'panicked|Gtk-CRITICAL|Gtk-ERROR|GLib-GObject-CRITICAL|Theme parser error|\*\*\* BUG \*\*\*|Failed to initialize layer surface' "$T/yfiton.log"; then
+    exit 1
 fi
-# deterministic baseline whatever G2 did: hide, then toggle open
-"\$CLIENT" hide-cc >/dev/null 2>&1
-sleep 0.7
-"\$CLIENT" toggle-cc >/dev/null 2>&1
-sleep 1.0
-shot e2e-g3
-PANEL=\$(geom "\$T/e2e-g3.png" panel)
-if [ "\$PANEL" != "null" ]; then
-  ok "G3 toggle-cc reopens"
-  skip "G3 Clear All header-button click" "no synthetic buttons in headless sway"
-  "\$CLIENT" close-all >/dev/null 2>&1
-  sleep 0.8
-  expect_eq "G3 close-all empties the visible list" "0" "\$(count)"
-  shot e2e-g3-cleared
-  BRIGHT=\$(geom "\$T/e2e-g3-cleared.png" panel-bright)
-  [ "\${BRIGHT:-0}" -gt 20 ] 2>/dev/null && ok "G3 panel renders text after clear" || bad "G3 panel renders text after clear"
-else
-  bad "G3 toggle-cc reopens"
-fi
-"\$CLIENT" toggle-cc >/dev/null 2>&1
-sleep 0.6
-
-echo "=== phase H: robustness ==="
-clean
-for i in \$(seq 15); do notify-send -t 60000 -a 'Burst' "n\$i" "x"; done
-sleep 2.5
-expect_eq "H1 burst of 15 lands in the store" "15" "\$(count)"
-"\$CLIENT" reload >/dev/null 2>&1
-sleep 0.8
-expect_eq "H2 reload-config keeps daemon alive" "15" "\$(count)"
-"\$CLIENT" close-latest >/dev/null 2>&1
-sleep 0.5
-expect_eq "H3 close-latest drops one" "14" "\$(count)"
-"\$CLIENT" close-all >/dev/null 2>&1
-sleep 0.7
-expect_eq "H3 close-all empties" "0" "\$(count)"
-
-sleep 0.5
-echo "=== summary ==="
-echo "PASS=\$PASS FAIL=\$FAIL SKIP=\$SKIP"
-[ "\$FAIL" = 0 ] || { echo "failed tests:\$FAILED"; exit 2; }
-exit 0
-EOF
-
-if ! command -v dbus-run-session >/dev/null 2>&1; then
-  echo "dbus-run-session not found" >&2
-  exit 1
-fi
-
-dbus-run-session -- bash "$T/session.sh"
-RC=$?
-
-echo
-echo "== rig artifacts in $T =="
-echo "-- yfiton.log problems --"
-grep -nE "panicked|Gtk-CRITICAL|Gtk-ERROR|GLib-GObject-CRITICAL" "$T/yfiton.log" | head -10 || echo "none"
-echo "-- errors.log --"
-cat "$T/errors.log" 2>/dev/null || echo "none"
-echo "-- monitor signals --"
-grep -oE "org\.freedesktop\.Notifications\.[A-Za-z]+" "$T/monitor.log" 2>/dev/null | sort | uniq -c || true
-exit $RC

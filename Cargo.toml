@@ -7,7 +7,7 @@ edition = "2024"
 async-channel = "2.5.0"
 clap = { version = "4.6.7", features = ["derive"] }
 clap_complete = "4.6.11"
-gdk4-wayland = "0.11.5"
+gdk4-wayland = { version = "0.11.5", features = ["wayland_crate"] }
 gtk4 = { version = "0.11.5", features = ["v4_16"] }
 gtk4-layer-shell = "0.8.1"
 libadwaita = { version = "0.9.2", features = ["v1_6"] }
@@ -15,7 +15,9 @@ libpulse-binding = "2.30.1"
 libpulse-glib-binding = "2.29.0"
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.154"
-wayland-client = "0.31.15"
+# Keep libwayland out of the executable's direct link order so layer-shell
+# can interpose the symbols used by GTK.
+wayland-client = { version = "0.31.15", features = ["dlopen"] }
 wayland-protocols = { version = "0.32.13", features = ["client", "staging"] }
 zbus = { version = "5.19.0", features = ["blocking"] }
 

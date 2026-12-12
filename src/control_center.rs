@@ -1,290 +1,292 @@
-//! Control center: notification history store (swaync's notiModel
-//! equivalent), config-driven widget stack, grouped notification list,
-//! DnD toggle, Clear All, calendar, backlight, buttons and scripting hooks.
+//! Notification history and the Wayland drawer containing it.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
-use std::sync::Arc;
-use std::sync::atomic::Ordering;
-use std::sync::mpsc;
+use std::sync::{Arc, atomic::Ordering};
 use std::time::Duration;
 
+use gtk::{glib, pango, prelude::*};
 use gtk4 as gtk;
-use gtk4::glib;
-use gtk4::pango;
-use gtk4::prelude::*;
 use gtk4_layer_shell::{Edge, KeyboardMode, Layer, LayerShell};
 
 use crate::config::{ButtonDef, Config, WidgetConfig};
 use crate::dbus_server::{CLOSED_DISMISSED, DbusCommand, SharedState, UiEvent};
 use crate::mpris::PlayerInfo;
-use crate::notification_window::{attach_close_reveal, close_button, invoke_action};
+use crate::notification_window::{
+    CardActions, NotiArea, build_card, icon_button, layer, output_geometry,
+};
 use crate::params::NotifyParams;
-use crate::scripts;
 use crate::slide_bin::SlideBin;
+use crate::volume::{PulseHandle, VolumeState};
 
-/// Ordered notification store backing the CC list.
 #[derive(Default)]
-pub struct Store {
-    order: Vec<u32>,
-    map: HashMap<u32, NotifyParams>,
+struct Store {
+    // Newest first. Pointer identity distinguishes replacements with the same ID.
+    entries: Vec<Arc<NotifyParams>>,
 }
 
 impl Store {
-    pub fn insert(&mut self, param: NotifyParams) {
-        let id = param.applied_id;
-        if self.map.insert(id, param).is_none() {
-            self.order.insert(0, id); // newest first
-        }
+    fn remove(&mut self, id: u32) -> bool {
+        let Some(index) = self.entries.iter().position(|p| p.applied_id == id) else {
+            return false;
+        };
+        self.entries.remove(index);
+        true
     }
 
-    pub fn remove(&mut self, id: u32) -> Option<NotifyParams> {
-        self.order.retain(|i| *i != id);
-        self.map.remove(&id)
-    }
-
-    pub fn clear(&mut self) {
-        self.order.clear();
-        self.map.clear();
-    }
-
-    #[allow(dead_code)] // kept for parity with swaync notifications_widget.n_notifications
-    pub fn len(&self) -> usize {
-        self.order.len()
-    }
-
-    #[allow(dead_code)] // clippy's is_empty heuristic pairs with len()
-    pub fn is_empty(&self) -> bool {
-        self.order.is_empty()
-    }
-
-    pub fn latest(&self) -> Option<&NotifyParams> {
-        self.order.first().and_then(|id| self.map.get(id))
-    }
-
-    /// Grouped view preserving overall recency order of groups.
-    pub fn groups(&self) -> Vec<(String, Vec<&NotifyParams>)> {
-        let mut order: HashMap<String, usize> = HashMap::new();
-        let mut groups: Vec<(String, Vec<&NotifyParams>)> = Vec::new();
-        for id in &self.order {
-            let Some(p) = self.map.get(id) else { continue };
-            let key = p.name_id.clone();
-            match order.get(&key) {
-                Some(idx) => groups[*idx].1.push(p),
-                None => {
-                    order.insert(key.clone(), groups.len());
-                    groups.push((key, vec![p]));
-                }
-            }
+    fn groups(&self) -> Vec<Vec<Arc<NotifyParams>>> {
+        let mut positions = HashMap::new();
+        let mut groups: Vec<Vec<_>> = Vec::new();
+        for param in &self.entries {
+            let index = *positions.entry(&param.name_id).or_insert_with(|| {
+                groups.push(Vec::new());
+                groups.len() - 1
+            });
+            groups[index].push(param.clone());
         }
         groups
     }
 }
 
+struct Group {
+    root: gtk::Box,
+    cards: Vec<HistoryCard>,
+}
+
+struct HistoryCard {
+    param: Arc<NotifyParams>,
+    widget: SlideBin,
+    time: gtk::Label,
+}
+
+struct History {
+    stack: gtk::Stack,
+    list: gtk::Box,
+    rows: HashMap<String, Group>,
+}
+
+impl History {
+    fn new(empty_text: &str) -> Self {
+        let list = gtk::Box::new(gtk::Orientation::Vertical, 9);
+        list.add_css_class("cc-list");
+        list.set_valign(gtk::Align::Start);
+        let scroll = gtk::ScrolledWindow::new();
+        scroll.set_policy(gtk::PolicyType::Never, gtk::PolicyType::Automatic);
+        scroll.set_child(Some(&list));
+
+        let empty = gtk::Box::new(gtk::Orientation::Vertical, 8);
+        empty.set_valign(gtk::Align::Center);
+        empty.add_css_class("cc-empty");
+        let icon = gtk::Image::from_icon_name("preferences-system-notifications-symbolic");
+        icon.set_pixel_size(36);
+        empty.append(&icon);
+        let title = gtk::Label::new(Some(empty_text));
+        title.add_css_class("cc-empty-title");
+        title.set_wrap(true);
+        empty.append(&title);
+        let help = gtk::Label::new(Some("New notifications will appear here."));
+        help.set_wrap(true);
+        empty.append(&help);
+
+        let stack = gtk::Stack::new();
+        stack.set_vexpand(true);
+        stack.set_transition_type(gtk::StackTransitionType::Crossfade);
+        stack.set_transition_duration(130);
+        stack.add_named(&empty, Some("empty"));
+        stack.add_named(&scroll, Some("list"));
+        Self {
+            stack,
+            list,
+            rows: HashMap::new(),
+        }
+    }
+}
+
 pub struct ControlCenter {
-    pub win: gtk::Window,
-    /// Fullscreen transparent catcher: mapped while the panel is open, a
-    /// click anywhere outside the panel closes it (swaync's blankWindow).
-    pub blank: crate::blank_window::BlankWindow,
+    win: gtk::Window,
+    backdrop: gtk::Window,
+    slide: SlideBin,
     root: gtk::Box,
     store: RefCell<Store>,
-    dbus: mpsc::Sender<DbusCommand>,
-    ui: async_channel::Sender<UiEvent>,
+    actions: CardActions,
+    popups: Rc<NotiArea>,
     shared: Arc<SharedState>,
     cfg: RefCell<Config>,
+    history: RefCell<Option<History>>,
+    expanded: RefCell<HashSet<String>>,
+    count: RefCell<Option<gtk::Label>>,
+    clear_buttons: RefCell<Vec<gtk::Button>>,
+    dnd_switches: RefCell<Vec<gtk::Switch>>,
     mpris_box: RefCell<Option<gtk::Box>>,
-    pulse: RefCell<Option<crate::volume::PulseHandle>>,
-    volume_slider: RefCell<Option<gtk::Scale>>,
-    volume_mute: RefCell<Option<gtk::ToggleButton>>,
-    volume_label: RefCell<Option<gtk::Label>>,
-    volume_state: RefCell<Option<crate::volume::VolumeState>>,
-    expanded_groups: RefCell<HashSet<String>>,
-    /// Every live DND switch (title widget + dnd widget); kept as weak
-    /// references so rebuilds drop stale ones.
-    dnd_switches: RefCell<Vec<glib::WeakRef<gtk::Switch>>>,
-    /// (notification time, label) pairs for live "Now" -> HH:MM updates.
-    time_labels: RefCell<Vec<(i64, gtk::Label)>>,
+    players: RefCell<Vec<PlayerInfo>>,
+    pulse: Option<PulseHandle>,
+    volume: RefCell<Option<VolumeWidget>>,
+    volume_state: RefCell<Option<VolumeState>>,
+    syncing_volume: Cell<bool>,
 }
 
 impl ControlCenter {
     pub fn new(
         cfg: &Config,
         app: &gtk::Application,
-        dbus: mpsc::Sender<DbusCommand>,
-        ui: async_channel::Sender<UiEvent>,
+        actions: CardActions,
+        popups: Rc<NotiArea>,
         shared: Arc<SharedState>,
+        pulse: Option<PulseHandle>,
     ) -> Rc<Self> {
         let win = gtk::Window::new();
-        win.add_css_class("control-center");
-        win.set_default_size(cfg.control_center_width, 600);
+        win.add_css_class("control-center-window");
         win.set_application(Some(app));
-
         win.init_layer_shell();
-        // swaync defaults the CC to the "top" layer so fullscreen apps
-        // (flameshot selections, screenshot tools on "overlay") stay above.
-        win.set_layer(match cfg.control_center_layer.as_str() {
-            "overlay" => Layer::Overlay,
-            "bottom" => Layer::Bottom,
-            "background" => Layer::Background,
-            _ => Layer::Top,
-        });
-        win.set_anchor(Edge::Right, true);
-        win.set_anchor(Edge::Top, true);
-        win.set_anchor(Edge::Bottom, true);
-        win.set_margin(Edge::Top, 8);
-        win.set_margin(Edge::Bottom, 8);
-        win.set_margin(Edge::Right, 8);
-        win.set_keyboard_mode(KeyboardMode::OnDemand);
-
-        // Click-outside catcher: same layer as the panel, mapped first so
-        // it always sits below it. Fully transparent, keyboard-less.
-        let blank = crate::blank_window::BlankWindow::new(app);
-        blank.add_css_class("blankwindow");
-        blank.init_layer_shell();
-        blank.set_layer(match cfg.control_center_layer.as_str() {
-            "overlay" => Layer::Overlay,
-            "bottom" => Layer::Bottom,
-            "background" => Layer::Background,
-            _ => Layer::Top,
-        });
-        for edge in [Edge::Top, Edge::Right, Edge::Bottom, Edge::Left] {
-            blank.set_anchor(edge, true);
+        for edge in [Edge::Top, Edge::Bottom, Edge::Right] {
+            win.set_anchor(edge, true);
+            win.set_margin(edge, 8);
         }
-        blank.set_keyboard_mode(KeyboardMode::None);
-        // Ignore other surfaces' exclusive zones: cover the whole output.
-        blank.set_exclusive_zone(-1);
-        // HACK (swaync parity): a fully transparent window with nothing to
-        // render never gets mapped by GTK; painting a zero-size fully
-        // transparent node forces the surface to attach.
-        let blank_canvas = gtk::DrawingArea::new();
-        blank_canvas.set_draw_func(|_, cr, _, _| {
-            cr.set_source_rgba(0.0, 0.0, 0.0, 0.0);
-            let _ = cr.paint();
-        });
-        blank.set_child(Some(&blank_canvas));
+        if let Some(activation) = &actions.activation {
+            activation.track_events(&win);
+        }
 
-        let root = gtk::Box::new(gtk::Orientation::Vertical, 8);
-        root.set_margin_top(12);
-        root.set_margin_bottom(12);
-        root.set_margin_start(12);
-        root.set_margin_end(12);
-        win.set_child(Some(&root));
+        let backdrop = gtk::Window::new();
+        backdrop.set_application(Some(app));
+        backdrop.add_css_class("control-center-backdrop");
+        backdrop.init_layer_shell();
+        for edge in [Edge::Top, Edge::Bottom, Edge::Right, Edge::Left] {
+            backdrop.set_anchor(edge, true);
+        }
+        backdrop.set_keyboard_mode(KeyboardMode::None);
+        backdrop.set_exclusive_zone(-1);
 
-        // Notification list pieces (populated by rebuild_widgets).
-        let scroll = gtk::ScrolledWindow::new();
-        scroll.set_vexpand(true);
-        // vertical only: swiped rows translate inside a clipped SlideBin,
-        // nothing may summon a horizontal scrollbar
-        scroll.set_policy(gtk::PolicyType::Never, gtk::PolicyType::Automatic);
+        let root = gtk::Box::new(gtk::Orientation::Vertical, 10);
+        root.add_css_class("control-center");
+        let slide = SlideBin::default();
+        slide.set_child(&root);
+        win.set_child(Some(&slide));
 
-        let this = Rc::new(Self {
+        let center = Rc::new(Self {
             win,
-            blank,
+            backdrop,
+            slide,
             root,
-            store: RefCell::new(Store::default()),
-            dbus,
-            ui,
+            actions,
+            popups,
             shared,
+            pulse,
+            store: RefCell::default(),
             cfg: RefCell::new(cfg.clone()),
-            mpris_box: RefCell::new(None),
-            pulse: RefCell::new(None),
-            volume_slider: RefCell::new(None),
-            volume_mute: RefCell::new(None),
-            volume_label: RefCell::new(None),
-            volume_state: RefCell::new(None),
-            expanded_groups: RefCell::new(HashSet::new()),
-            dnd_switches: RefCell::new(Vec::new()),
-            time_labels: RefCell::new(Vec::new()),
+            history: RefCell::default(),
+            expanded: RefCell::default(),
+            count: RefCell::default(),
+            clear_buttons: RefCell::default(),
+            dnd_switches: RefCell::default(),
+            mpris_box: RefCell::default(),
+            players: RefCell::default(),
+            volume: RefCell::default(),
+            volume_state: RefCell::default(),
+            syncing_volume: Cell::new(false),
         });
 
-        let shared_hide = this.shared.clone();
-        let blank_hide = this.blank.clone();
-        this.win.connect_hide(move |_| {
-            shared_hide
-                .control_center_visible
-                .store(false, Ordering::Relaxed);
-            blank_hide.set_visible(false);
+        let click = gtk::GestureClick::new();
+        click.connect_released({
+            let center = Rc::downgrade(&center);
+            move |_, _, _, _| {
+                if let Some(center) = center.upgrade() {
+                    center.set_visibility(false);
+                }
+            }
         });
+        center.backdrop.add_controller(click);
 
-        // A click on the catcher (anywhere outside the panel) closes it.
-        let blank_click = gtk::GestureClick::new();
-        let this_for_blank = this.clone();
-        blank_click.connect_released(move |_, _, _, _| {
-            this_for_blank.set_visibility(false);
-        });
-        this.blank.add_controller(blank_click);
-
-        // Dev shortcut: show the control center on startup for screenshots.
         let key = gtk::EventControllerKey::new();
-        let this_for_key = this.clone();
-        key.connect_key_pressed(move |_, keyval, _, _| {
-            if keyval == gtk::gdk::Key::Escape {
-                this_for_key.set_visibility(false);
-                return glib::Propagation::Stop;
+        key.set_propagation_phase(gtk::PropagationPhase::Capture);
+        key.connect_key_pressed({
+            let center = Rc::downgrade(&center);
+            move |_, key, _, _| {
+                if key == gtk::gdk::Key::Escape
+                    && let Some(center) = center.upgrade()
+                {
+                    center.set_visibility(false);
+                    return glib::Propagation::Stop;
+                }
+                glib::Propagation::Proceed
             }
-            glib::Propagation::Proceed
         });
-        this.win.add_controller(key);
+        center.win.add_controller(key);
+        glib::timeout_add_local(Duration::from_secs(15), {
+            let center = Rc::downgrade(&center);
+            move || {
+                let Some(center) = center.upgrade() else {
+                    return glib::ControlFlow::Break;
+                };
+                if center.is_open() {
+                    center.refresh_times();
+                }
+                glib::ControlFlow::Continue
+            }
+        });
 
+        center.reload_config(cfg);
         if std::env::var_os("YFITON_SHOW_CC").is_some_and(|v| v == "1") {
-            // Pre-loop startup shortcut: no events can be processed yet, so
-            // set state directly (no popups exist to hide either).
-            this.shared
-                .control_center_visible
-                .store(true, Ordering::Relaxed);
-            this.blank.set_visible(true);
-            this.win.present();
+            center.set_visibility(true);
         }
-
-        // "Now" timestamps age into HH:MM while the panel is open.
-        let this_for_times = this.clone();
-        glib::timeout_add_local(Duration::from_secs(30), move || {
-            if this_for_times.win.get_visible() {
-                this_for_times.refresh_times();
-            }
-            glib::ControlFlow::Continue
-        });
-
-        this.reload_config(cfg);
-        this
+        center
     }
 
-    pub fn reload_config(self: &Rc<Self>, cfg: &Config) {
-        *self.cfg.borrow_mut() = cfg.clone();
-        self.rebuild_widgets();
+    pub fn is_open(&self) -> bool {
+        self.shared.control_center_visible.load(Ordering::Relaxed)
     }
 
-    /// Toggle CC visibility (wired to the control API).
-    pub fn toggle(self: &Rc<Self>) {
-        let visible = !self.win.get_visible();
-        self.set_visibility(visible);
+    fn resize(&self) {
+        let width = self.cfg.borrow().control_center_width.max(240);
+        let width =
+            output_geometry(&self.win).map_or(width, |g| width.min((g.width() - 16).max(1)));
+        // Keep the shell surface full width while the child moves inside it.
+        self.win.set_size_request(width, 1);
+        self.win.set_default_size(width, 1);
+        self.slide.set_width_request(width);
     }
 
-    /// Set CC visibility; notifies the daemon layer so popups hide while
-    /// the control center is open (swaync parity).
-    pub fn set_visibility(self: &Rc<Self>, visible: bool) {
-        let _ = self.ui.send_blocking(UiEvent::CcVisibility { visible });
-        if visible {
-            self.shared
-                .control_center_visible
-                .store(true, Ordering::Relaxed);
-            // Grab the keyboard so Escape always reaches us even when the
-            // panel was opened remotely (swaync does the same).
+    pub fn set_visibility(self: &Rc<Self>, open: bool) {
+        if self
+            .shared
+            .control_center_visible
+            .swap(open, Ordering::Relaxed)
+            == open
+        {
+            return;
+        }
+        self.root.set_sensitive(open);
+        if open {
+            self.popups.hide_for_drawer();
+            self.resize();
+            self.sync_history();
+            self.refresh_times();
             self.win.set_keyboard_mode(KeyboardMode::Exclusive);
-            // Map the catcher first so the panel stacks above it.
-            self.blank.set_visible(true);
+            self.backdrop.set_visible(true);
+            if !self.win.is_visible() {
+                self.slide.set_offset(f64::from(self.win.width_request()));
+            }
             self.win.present();
+            self.slide.animate_to(0.0, 235, || {});
         } else {
-            self.blank.set_visible(false);
-            self.win.set_visible(false);
-            self.win.set_keyboard_mode(KeyboardMode::OnDemand);
+            // Release keyboard focus immediately so a window activated by a
+            // history click can receive it while the drawer slides away.
+            self.win.set_keyboard_mode(KeyboardMode::None);
+            self.backdrop.set_visible(false);
+            self.slide
+                .animate_to(f64::from(self.win.width_request()), 165, {
+                    let win = self.win.downgrade();
+                    move || {
+                        if let Some(win) = win.upgrade() {
+                            win.set_visible(false);
+                        }
+                    }
+                });
         }
     }
 
-    pub fn handle_event(self: &Rc<Self>, ev: &UiEvent) {
-        let mut needs_rebuild = false;
-        match ev {
+    pub fn handle_event(self: &Rc<Self>, event: &UiEvent) {
+        let dirty = match event {
             UiEvent::Notify {
                 param,
                 cc_add,
@@ -292,999 +294,753 @@ impl ControlCenter {
                 ..
             } => {
                 let mut store = self.store.borrow_mut();
-                if let Some(old) = replace {
-                    store.remove(*old);
-                }
+                let removed = replace.is_some_and(|id| store.remove(id));
                 if *cc_add {
-                    store.insert(param.clone());
-                    needs_rebuild = true;
+                    store.entries.insert(0, param.clone());
                 }
+                removed || *cc_add
             }
-            UiEvent::Close { id } => {
-                self.store.borrow_mut().remove(*id);
-                needs_rebuild = true;
-            }
+            UiEvent::Close { id } => self.store.borrow_mut().remove(*id),
             UiEvent::CloseAll => {
-                self.store.borrow_mut().clear();
-                needs_rebuild = true;
+                self.store.borrow_mut().entries.clear();
+                true
             }
-            UiEvent::RemoveFloating { .. } => {}
             UiEvent::CcVisibility { visible } => {
-                if *visible && !self.win.get_visible() {
-                    self.shared
-                        .control_center_visible
-                        .store(true, Ordering::Relaxed);
-                    self.win.present();
-                } else if !*visible && self.win.get_visible() {
-                    self.win.set_visible(false);
-                }
+                self.set_visibility(*visible);
+                false
             }
-            UiEvent::ToggleCc => self.toggle(),
-            UiEvent::DndChanged { state } => self.sync_dnd(*state),
-            UiEvent::ReloadConfig => {
-                let cfg = crate::config::load();
-                self.reload_config(&cfg);
+            UiEvent::ToggleCc => {
+                self.set_visibility(!self.is_open());
+                false
+            }
+            UiEvent::DndChanged => {
+                self.sync_dnd(self.shared.dnd.load(Ordering::Relaxed));
+                false
             }
             UiEvent::CloseLatest => {
-                if let Some(p) = self.store.borrow().latest().map(|p| p.applied_id) {
-                    let _ = self.dbus.send(DbusCommand::Dismiss {
-                        id: p,
+                if let Some(param) = self.store.borrow().entries.first() {
+                    let _ = self.actions.dbus.send(DbusCommand::Dismiss {
+                        id: param.applied_id,
                         reason: CLOSED_DISMISSED,
                     });
                 }
+                false
             }
-        }
-        if needs_rebuild {
-            self.rebuild_widgets();
+            _ => false,
+        };
+        if dirty && self.is_open() {
+            self.sync_history();
         }
     }
 
-    /// Rebuild the widget stack according to config.widgets.
-    fn rebuild_widgets(self: &Rc<Self>) {
-        let mut child = self.root.first_child();
-        while let Some(c) = child {
-            child = c.next_sibling();
-            self.root.remove(&c);
+    pub fn reload_config(self: &Rc<Self>, cfg: &Config) {
+        *self.cfg.borrow_mut() = cfg.clone();
+        let layer = layer(&cfg.control_center_layer, Layer::Top);
+        self.win.set_layer(layer);
+        self.backdrop.set_layer(layer);
+        self.resize();
+
+        *self.history.borrow_mut() = None;
+        *self.count.borrow_mut() = None;
+        *self.volume.borrow_mut() = None;
+        *self.mpris_box.borrow_mut() = None;
+        self.clear_buttons.borrow_mut().clear();
+        self.dnd_switches.borrow_mut().clear();
+        while let Some(child) = self.root.first_child() {
+            self.root.remove(&child);
         }
-        let cfg = self.cfg.borrow();
+
         for name in &cfg.widgets {
+            let config = cfg.widget_config.get(name);
             let widget = match name.as_str() {
-                "title" => Some(self.build_title(cfg.widget_config.get("title"))),
-                "dnd" => self.build_dnd(cfg.widget_config.get("dnd")),
-                "notifications" => Some(self.build_notifications()),
-                "label" => self.build_label(cfg.widget_config.get("label")),
-                "buttons-grid" => self.build_buttons(cfg.widget_config.get("buttons-grid")),
-                "menubar" => self.build_menubar(cfg.widget_config.get("menubar")),
-                "calendar" => Some(self.build_calendar()),
-                "backlight" => self.build_backlight(),
-                "inhibitors" => self.build_inhibitors(cfg.widget_config.get("inhibitors")),
-                "mpris" => Some(self.build_mpris()),
+                "title" => self.build_title(config),
+                "dnd" => self.build_dnd(config),
+                "notifications" => {
+                    let history = History::new(&cfg.text_empty);
+                    let widget = history.stack.clone().upcast();
+                    *self.history.borrow_mut() = Some(history);
+                    widget
+                }
+                "label" => self.build_label(config),
+                "buttons-grid" | "menubar" => match config {
+                    Some(
+                        WidgetConfig::ButtonsGrid { buttons } | WidgetConfig::Menubar { buttons },
+                    ) => buttons_grid(buttons).upcast(),
+                    _ => continue,
+                },
+                "calendar" => {
+                    let calendar = gtk::Calendar::new();
+                    calendar.add_css_class("widget-calendar");
+                    calendar.upcast()
+                }
+                "backlight" => {
+                    let Some(widget) = backlight_widget() else {
+                        continue;
+                    };
+                    widget.upcast()
+                }
+                "inhibitors" => {
+                    let text = match config {
+                        Some(WidgetConfig::Inhibitors { text }) => {
+                            text.as_deref().unwrap_or("Inhibitors")
+                        }
+                        _ => "Inhibitors",
+                    };
+                    let label = gtk::Label::new(Some(text));
+                    label.set_xalign(0.0);
+                    label.add_css_class("widget-inhibitors");
+                    label.upcast()
+                }
                 "volume" => self.build_volume(),
-                other => {
-                    eprintln!("yfiton: unknown widget '{other}' skipped");
-                    None
+                "mpris" => {
+                    let players = gtk::Box::new(gtk::Orientation::Vertical, 7);
+                    *self.mpris_box.borrow_mut() = Some(players.clone());
+                    self.render_players();
+                    players.upcast()
+                }
+                unknown => {
+                    eprintln!("yfiton: unknown widget '{unknown}' skipped");
+                    continue;
                 }
             };
-            if let Some(w) = widget {
-                self.root.append(&w);
-            }
+            self.root.append(&widget);
         }
+        self.sync_history();
     }
 
-    fn build_title(self: &Rc<Self>, cfg: Option<&WidgetConfig>) -> gtk::Widget {
-        let format = match cfg {
-            Some(WidgetConfig::Title { format }) => format.clone(),
-            _ => "Notifications".to_string(),
+    fn build_title(self: &Rc<Self>, config: Option<&WidgetConfig>) -> gtk::Widget {
+        let text = match config {
+            Some(WidgetConfig::Title { format }) => format,
+            _ => "Notifications",
         };
         let header = gtk::Box::new(gtk::Orientation::Horizontal, 8);
         header.add_css_class("widget-title");
-        let title = gtk::Label::new(Some(&format));
-        title.set_hexpand(true);
-        title.set_halign(gtk::Align::Start);
-        header.append(&title);
-        header.append(&self.build_dnd_switch());
-        header.append(&self.build_clear_button());
+        let title = gtk::Label::new(Some(text));
+        title.add_css_class("cc-title");
+        title.set_ellipsize(pango::EllipsizeMode::End);
+        title.set_xalign(0.0);
+        let identity = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+        identity.set_hexpand(true);
+        identity.append(&title);
+        let count = gtk::Label::new(None);
+        count.add_css_class("cc-count");
+        count.set_valign(gtk::Align::Center);
+        identity.append(&count);
+        header.append(&identity);
+        *self.count.borrow_mut() = Some(count);
+        header.append(&self.clear_button(self.win.width_request() < 315));
+        let close = icon_button("window-close-symbolic", "Close notification center");
+        close.connect_clicked({
+            let center = Rc::downgrade(self);
+            move |_| {
+                if let Some(center) = center.upgrade() {
+                    center.set_visibility(false);
+                }
+            }
+        });
+        header.append(&close);
         header.upcast()
     }
 
-    fn build_dnd(self: &Rc<Self>, cfg: Option<&WidgetConfig>) -> Option<gtk::Widget> {
-        let text = match cfg {
-            Some(WidgetConfig::Dnd { text }) => {
-                text.clone().unwrap_or_else(|| "Do Not Disturb".to_string())
-            }
-            _ => "Do Not Disturb".to_string(),
+    fn clear_button(&self, compact: bool) -> gtk::Button {
+        let clear = if compact {
+            icon_button("user-trash-symbolic", "Clear all notifications")
+        } else {
+            gtk::Button::with_label("Clear all")
         };
-        let row = gtk::Box::new(gtk::Orientation::Horizontal, 8);
-        row.add_css_class("widget-dnd");
-        {
-            let label = gtk::Label::new(Some(&text));
-            label.set_hexpand(true);
-            label.set_halign(gtk::Align::Start);
-            row.append(&label);
-        }
-        row.append(&self.build_dnd_switch());
-        Some(row.upcast())
-    }
-
-    /// Keep every live DND switch in step with `state` (CLI/API toggles and
-    /// sibling switches all converge here).
-    fn sync_dnd(&self, state: bool) {
-        self.dnd_switches
-            .borrow_mut()
-            .retain(|w| w.upgrade().is_some());
-        for w in self.dnd_switches.borrow().iter() {
-            if let Some(sw) = w.upgrade()
-                && sw.is_active() != state
-            {
-                sw.set_active(state);
-            }
-        }
-    }
-
-    /// Refresh the history rows' time labels ("Now" -> HH:MM).
-    fn refresh_times(&self) {
-        let now = glib::DateTime::now_local()
-            .map(|t| t.to_unix())
-            .unwrap_or(0);
-        for (time, label) in self.time_labels.borrow().iter() {
-            label.set_text(&time_label_text(*time, now));
-        }
-    }
-
-    fn build_dnd_switch(self: &Rc<Self>) -> gtk::Widget {
-        let shared = self.shared.clone();
-        let switches = self.dnd_switches.clone();
-        let dnd = gtk::Switch::new();
-        dnd.set_active(self.shared.dnd.load(Ordering::Relaxed));
-        dnd.set_tooltip_text(Some("Do Not Disturb"));
-        dnd.update_property(&[gtk4::accessible::Property::Label("Do Not Disturb")]);
-        let weak = glib::WeakRef::new();
-        weak.set(Some(&dnd));
-        self.dnd_switches.borrow_mut().push(weak);
-        dnd.connect_active_notify(move |sw| {
-            let state = sw.is_active();
-            shared.dnd.store(state, Ordering::Relaxed);
-            crate::config::save_dnd(state);
-            // Propagate to sibling switches (title header + dnd widget).
-            // Equal values don't re-emit, so this converges.
-            switches.borrow_mut().retain(|w| w.upgrade().is_some());
-            for w in switches.borrow().iter() {
-                if let Some(s) = w.upgrade()
-                    && s.is_active() != state
-                {
-                    s.set_active(state);
-                }
-            }
-        });
-        dnd.upcast()
-    }
-
-    fn build_clear_button(self: &Rc<Self>) -> gtk::Widget {
-        let dbus = self.dbus.clone();
-        let clear = gtk::Button::with_label("Clear All");
         clear.add_css_class("cc-clear");
-        clear.set_tooltip_text(Some("Dismiss every notification"));
-        clear.update_property(&[gtk4::accessible::Property::Label("Clear all notifications")]);
-        clear.connect_clicked(move |_| {
-            let _ = dbus.send(DbusCommand::DismissAll {
-                reason: CLOSED_DISMISSED,
-            });
-        });
-        clear.upcast()
-    }
-
-    fn build_notifications(self: &Rc<Self>) -> gtk::Widget {
-        let scroll = gtk::ScrolledWindow::new();
-        scroll.set_vexpand(true);
-        // vertical only: swiped rows translate inside a clipped SlideBin,
-        // nothing may summon a horizontal scrollbar
-        scroll.set_policy(gtk::PolicyType::Never, gtk::PolicyType::Automatic);
-        let list_box = gtk::ListBox::new();
-        list_box.set_selection_mode(gtk::SelectionMode::None);
-        list_box.add_css_class("cc-list");
-        let (rows, _count, empty) = self.build_list_rows();
-        for w in rows {
-            list_box.append(&w);
-        }
-        scroll.set_child(Some(&list_box));
-
-        let wrap = gtk::Box::new(gtk::Orientation::Vertical, 0);
-        if empty {
-            // Centered placeholder instead of an empty scroller (swaync
-            // centers its "No Notifications" label).
-            let placeholder = gtk::Label::new(Some(&self.cfg.borrow().text_empty));
-            placeholder.set_vexpand(true);
-            placeholder.set_valign(gtk::Align::Center);
-            placeholder.set_halign(gtk::Align::Center);
-            placeholder.add_css_class("widget-label");
-            wrap.append(&placeholder);
-        } else {
-            wrap.append(&scroll);
-        }
-        wrap.upcast()
-    }
-
-    fn build_label(self: &Rc<Self>, cfg: Option<&WidgetConfig>) -> Option<gtk::Widget> {
-        let WidgetConfig::Label {
-            text,
-            clear_all_button,
-        } = cfg?
-        else {
-            return None;
-        };
-        let row = gtk::Box::new(gtk::Orientation::Horizontal, 8);
-        row.add_css_class("widget-label");
-        if let Some(text) = text {
-            let label = gtk::Label::new(Some(text));
-            row.append(&label);
-        }
-        if clear_all_button.unwrap_or(false) {
-            row.append(&self.build_clear_button());
-        }
-        Some(row.upcast())
-    }
-
-    fn build_buttons(self: &Rc<Self>, cfg: Option<&WidgetConfig>) -> Option<gtk::Widget> {
-        let WidgetConfig::ButtonsGrid { buttons } = cfg? else {
-            return None;
-        };
-        Some(buttons_grid(buttons).upcast())
-    }
-
-    fn build_menubar(self: &Rc<Self>, cfg: Option<&WidgetConfig>) -> Option<gtk::Widget> {
-        let WidgetConfig::Menubar { buttons } = cfg? else {
-            return None;
-        };
-        Some(buttons_grid(buttons).upcast())
-    }
-
-    fn build_calendar(self: &Rc<Self>) -> gtk::Widget {
-        let cal = gtk::Calendar::new();
-        cal.upcast()
-    }
-
-    fn build_backlight(self: &Rc<Self>) -> Option<gtk::Widget> {
-        let (device, max, cur) = backlight_status()?;
-        let row = gtk::Box::new(gtk::Orientation::Horizontal, 8);
-        let has_icon = gtk4::gdk::Display::default()
-            .map(|d| gtk::IconTheme::for_display(&d).has_icon("display-brightness-symbolic"))
-            .unwrap_or(false);
-        let icon: gtk::Widget = if has_icon {
-            let img = gtk::Image::from_icon_name("display-brightness-symbolic");
-            img.set_pixel_size(16);
-            img.upcast()
-        } else {
-            gtk::Label::new(Some("☀")).upcast()
-        };
-        row.append(&icon);
-        let slider = gtk::Scale::with_range(gtk::Orientation::Horizontal, 0.0, max as f64, 1.0);
-        slider.set_value(cur as f64);
-        slider.set_hexpand(true);
-        slider.add_css_class("cc-backlight");
-        slider.set_tooltip_text(Some("Screen brightness"));
-        slider.update_property(&[gtk4::accessible::Property::Label("Screen brightness")]);
-        let dev = device.clone();
-        // Coalesce sysfs writes: the slider emits per-pixel; flush at most
-        // every 150 ms with the latest value.
-        let pending: Rc<RefCell<Option<u32>>> = Rc::new(RefCell::new(None));
-        let flush_source: Rc<RefCell<Option<glib::SourceId>>> = Rc::new(RefCell::new(None));
-        slider.connect_value_changed(move |s| {
-            *pending.borrow_mut() = Some(s.value() as u32);
-            if flush_source.borrow().is_some() {
-                return;
-            }
-            let pending = pending.clone();
-            let src_for_cb = flush_source.clone();
-            let dev = dev.clone();
-            *flush_source.borrow_mut() = Some(glib::timeout_add_local_once(
-                Duration::from_millis(150),
-                move || {
-                    *src_for_cb.borrow_mut() = None;
-                    if let Some(v) = pending.borrow_mut().take() {
-                        let path = format!("/sys/class/backlight/{dev}/brightness");
-                        let _ = std::fs::write(&path, v.to_string());
-                    }
-                },
-            ));
-        });
-        row.append(&slider);
-        Some(row.upcast())
-    }
-
-    fn build_inhibitors(self: &Rc<Self>, cfg: Option<&WidgetConfig>) -> Option<gtk::Widget> {
-        let WidgetConfig::Inhibitors { text } = cfg? else {
-            return None;
-        };
-        let label = gtk::Label::new(Some(text.as_deref().unwrap_or("Inhibitors")));
-        label.set_halign(gtk::Align::Start);
-        label.add_css_class("widget-inhibitors");
-        Some(label.upcast())
-    }
-
-    /// Connect the PulseAudio handle after construction (app layer).
-    pub fn set_pulse(self: &Rc<Self>, handle: Option<crate::volume::PulseHandle>) {
-        *self.pulse.borrow_mut() = handle;
-    }
-
-    fn build_volume(self: &Rc<Self>) -> Option<gtk::Widget> {
-        if self.pulse.borrow().is_none() {
-            let label = gtk::Label::new(Some("Volume unavailable"));
-            label.add_css_class("cc-empty");
-            return Some(label.upcast());
-        }
-        let row = gtk::Box::new(gtk::Orientation::Horizontal, 8);
-        let mute = gtk::ToggleButton::new();
-        crate::icons::button_icon(&mute, "audio-volume-muted-symbolic", "🔇");
-        mute.set_tooltip_text(Some("Mute output"));
-        mute.update_property(&[gtk4::accessible::Property::Label("Mute output")]);
-        let slider = gtk::Scale::with_range(gtk::Orientation::Horizontal, 0.0, 100.0, 1.0);
-        slider.set_hexpand(true);
-        slider.add_css_class("cc-volume");
-        slider.set_tooltip_text(Some("Output volume"));
-        slider.update_property(&[gtk4::accessible::Property::Label("Output volume")]);
-        let label = gtk::Label::new(None);
-        label.add_css_class("cc-volume-label");
-
-        let this = Rc::downgrade(self);
-        slider.connect_value_changed(move |s| {
-            if let Some(this) = this.upgrade() {
-                let pulse = this.pulse.borrow().clone();
-                let state = this.volume_state.borrow().clone();
-                if let (Some(pulse), Some(state)) = (pulse, state) {
-                    pulse.set_percent(&state.sink_name, s.value() as u32);
-                }
-            }
-        });
-        let this = Rc::downgrade(self);
-        mute.connect_toggled(move |m| {
-            if let Some(this) = this.upgrade() {
-                let pulse = this.pulse.borrow().clone();
-                let state = this.volume_state.borrow().clone();
-                if let (Some(pulse), Some(state)) = (pulse, state) {
-                    pulse.set_muted(&state.sink_name, m.is_active());
-                }
-            }
-        });
-
-        row.append(&mute);
-        row.append(&slider);
-        row.append(&label);
-        *self.volume_slider.borrow_mut() = Some(slider);
-        *self.volume_mute.borrow_mut() = Some(mute);
-        *self.volume_label.borrow_mut() = Some(label);
-        Some(row.upcast())
-    }
-
-    /// Push a fresh default-sink snapshot into the volume widget.
-    pub fn handle_volume(self: &Rc<Self>, state: crate::volume::VolumeState) {
-        *self.volume_state.borrow_mut() = Some(state.clone());
-        if let Some(slider) = self.volume_slider.borrow().as_ref()
-            && slider.value() as u32 != state.percent
-        {
-            slider.set_value(f64::from(state.percent));
-        }
-        if let Some(mute) = self.volume_mute.borrow().as_ref() {
-            mute.set_active(state.muted);
-            // The glyph must speak the state, not stay fixed.
-            crate::icons::button_icon(
-                mute,
-                if state.muted {
-                    "audio-volume-muted-symbolic"
-                } else {
-                    "audio-volume-high-symbolic"
-                },
-                if state.muted { "🔇" } else { "🔊" },
-            );
-        }
-        if let Some(label) = self.volume_label.borrow().as_ref() {
-            label.set_text(&format!("{}%", state.percent));
-        }
-    }
-
-    fn build_mpris(self: &Rc<Self>) -> gtk::Widget {
-        let box_ = gtk::Box::new(gtk::Orientation::Vertical, 6);
-        box_.add_css_class("cc-mpris");
-        *self.mpris_box.borrow_mut() = Some(box_.clone());
-        box_.upcast()
-    }
-
-    /// Replace the MPRIS widget content with a fresh player snapshot.
-    pub fn handle_mpris(self: &Rc<Self>, players: &[PlayerInfo]) {
-        let Some(container) = self.mpris_box.borrow().clone() else {
-            return;
-        };
-        let mut child = container.first_child();
-        while let Some(c) = child {
-            child = c.next_sibling();
-            container.remove(&c);
-        }
-        // An idle widget must not reserve layout space.
-        container.set_visible(!players.is_empty());
-        for p in players {
-            container.append(&mpris_row(p));
-        }
-    }
-
-    /// Build the grouped notification rows from the store.
-    fn build_list_rows(self: &Rc<Self>) -> (Vec<gtk::Widget>, usize, bool) {
-        // Build all row widgets while the store borrow is alive.
-        let (rows, count, empty): (Vec<gtk::Widget>, usize, bool) = {
-            let cfg = self.cfg.borrow().clone();
-            let mut registry: Vec<(i64, gtk::Label)> = Vec::new();
-            let store = self.store.borrow();
-            let groups = store.groups();
-            let mut rows = Vec::new();
-            for (_name_id, items) in &groups {
-                if items.len() == 1 {
-                    let p = items[0];
-                    let dbus = self.dbus.clone();
-                    rows.push(history_row(p, &dbus, p.applied_id, &cfg, &mut registry));
-                } else {
-                    // Grouped notifications as an animated stacked deck
-                    // (swaync's ExpandableGroup): the newest card with thin
-                    // layers peeking below; expanding slides out a header
-                    // (app title, collapse, dismiss-all) above the rest.
-                    let key = _name_id.clone();
-                    let expanded = self.expanded_groups.borrow().contains(&key);
-
-                    let group = gtk::Box::new(gtk::Orientation::Vertical, 5);
-                    group.add_css_class("notification-group");
-                    // The whole group toggles on click; say so with the
-                    // cursor since there is no visible chevron when folded.
-                    if let Some(cursor) = gtk4::gdk::Cursor::from_name("pointer", None) {
-                        group.set_cursor(Some(&cursor));
-                    }
-
-                    // header (expanded only): app title + collapse + clear
-                    let header = gtk::Box::new(gtk::Orientation::Horizontal, 6);
-                    header.add_css_class("notification-group-header");
-                    let title = gtk::Label::new(Some(&items[0].display_name));
-                    title.set_hexpand(true);
-                    title.set_halign(gtk::Align::Start);
-                    title.set_ellipsize(pango::EllipsizeMode::End);
-                    header.append(&title);
-                    let collapse = gtk::Button::new();
-                    crate::icons::button_icon(&collapse, "go-up-symbolic", "▲");
-                    collapse.add_css_class("close-button");
-                    collapse.set_size_request(28, 28);
-                    collapse.set_tooltip_text(Some("Collapse group"));
-                    collapse
-                        .update_property(&[gtk4::accessible::Property::Label("Collapse group")]);
-                    header.append(&collapse);
-                    let dismiss_all = gtk::Button::with_label("Clear");
-                    dismiss_all.add_css_class("cc-group-clear");
-                    dismiss_all.set_size_request(-1, 28);
-                    let ids: Vec<u32> = items.iter().map(|p| p.applied_id).collect();
-                    let group_tip = format!("Dismiss all {} notifications", ids.len());
-                    dismiss_all.set_tooltip_text(Some(&group_tip));
-                    dismiss_all.update_property(&[gtk4::accessible::Property::Label(&group_tip)]);
-                    header.append(&dismiss_all);
-
-                    // top card is always visible; a ×N count badge marks
-                    // the stack while collapsed
-                    let top = items[0];
-                    let dbus = self.dbus.clone();
-                    let top_card = history_row(top, &dbus, top.applied_id, &cfg, &mut registry);
-                    let top_overlay = gtk::Overlay::new();
-                    top_overlay.set_child(Some(&top_card));
-                    let count_badge = gtk::Label::new(Some(&format!("×{}", items.len())));
-                    count_badge.add_css_class("notification-group-count");
-                    count_badge.set_halign(gtk::Align::End);
-                    count_badge.set_valign(gtk::Align::End);
-                    count_badge.set_margin_top(6);
-                    count_badge.set_margin_end(12);
-                    count_badge.set_margin_bottom(8);
-                    top_overlay.add_overlay(&count_badge);
-                    count_badge.set_visible(!expanded);
-
-                    // remaining cards slide out of a revealer when expanded
-                    let rest = gtk::Box::new(gtk::Orientation::Vertical, 5);
-                    for p in items.iter().skip(1) {
-                        let dbus = self.dbus.clone();
-                        rest.append(&history_row(p, &dbus, p.applied_id, &cfg, &mut registry));
-                    }
-                    let revealer = gtk::Revealer::new();
-                    revealer.set_transition_type(gtk::RevealerTransitionType::SlideDown);
-                    revealer.set_transition_duration(250);
-                    revealer.set_child(Some(&rest));
-
-                    // peeking layers (collapsed only); geometry in code so it
-                    // survives any user theme, the class paints the background
-                    let strips = gtk::Box::new(gtk::Orientation::Vertical, 5);
-                    for i in 0..(items.len() - 1).min(2) {
-                        let strip = gtk::Box::new(gtk::Orientation::Horizontal, 0);
-                        strip.add_css_class("notification-background");
-                        strip.add_css_class("notification-stack-card");
-                        strip.set_height_request(9);
-                        let inset = if i == 0 { 28 } else { 52 };
-                        strip.set_margin_start(inset);
-                        strip.set_margin_end(inset);
-                        strips.append(&strip);
-                    }
-
-                    header.set_visible(expanded);
-                    header.set_opacity(if expanded { 1.0 } else { 0.0 });
-                    revealer.set_reveal_child(expanded);
-                    strips.set_visible(!expanded);
-
-                    group.append(&header);
-                    group.append(&top_overlay);
-                    group.append(&revealer);
-                    group.append(&strips);
-
-                    // Expansion/collapse: the stack layers are the click
-                    // target for the collapsed state (no competing gesture
-                    // controllers there), the group click covers the rest.
-                    // Both run the same animated transition.
-                    let apply = {
-                        let header_t = header.clone();
-                        let revealer_t = revealer.clone();
-                        let strips_t = strips.clone();
-                        let badge_t = count_badge.clone();
-                        move |now: bool| {
-                            if now {
-                                header_t.set_visible(true);
-                                fade_widget(header_t.upcast_ref(), 0.0, 1.0, 180, Box::new(|| {}));
-                                revealer_t.set_reveal_child(true);
-                                let strips_hide = strips_t.clone();
-                                fade_widget(
-                                    strips_t.upcast_ref(),
-                                    1.0,
-                                    0.0,
-                                    200,
-                                    Box::new(move || strips_hide.set_visible(false)),
-                                );
-                                let badge_hide = badge_t.clone();
-                                fade_widget(
-                                    badge_t.upcast_ref(),
-                                    1.0,
-                                    0.0,
-                                    160,
-                                    Box::new(move || badge_hide.set_visible(false)),
-                                );
-                            } else {
-                                let header_hide = header_t.clone();
-                                fade_widget(
-                                    header_t.upcast_ref(),
-                                    1.0,
-                                    0.0,
-                                    160,
-                                    Box::new(move || header_hide.set_visible(false)),
-                                );
-                                revealer_t.set_reveal_child(false);
-                                strips_t.set_visible(true);
-                                fade_widget(strips_t.upcast_ref(), 0.0, 1.0, 220, Box::new(|| {}));
-                                badge_t.set_visible(true);
-                                fade_widget(badge_t.upcast_ref(), 0.0, 1.0, 180, Box::new(|| {}));
-                            }
-                        }
-                    };
-                    let apply = std::rc::Rc::new(apply);
-
-                    let toggle =
-                        |click_key: &str,
-                         set_flag: &std::cell::RefCell<std::collections::HashSet<String>>|
-                         -> bool {
-                            if set_flag.borrow().contains(click_key) {
-                                set_flag.borrow_mut().remove(click_key);
-                                false
-                            } else {
-                                set_flag.borrow_mut().insert(click_key.to_string());
-                                true
-                            }
-                        };
-
-                    // stack layers: click to expand while collapsed
-                    let key_strips = key.clone();
-                    let set_flag_strips = self.expanded_groups.clone();
-                    let apply_strips = apply.clone();
-                    let strips_click_handler = gtk::GestureClick::new();
-                    strips_click_handler.connect_released(move |_, _, _, _| {
-                        let now = toggle(&key_strips, &set_flag_strips);
-                        apply_strips(now);
-                    });
-                    strips.add_controller(strips_click_handler);
-
-                    // toggle in place: the revealer slides the cards out,
-                    // header/stack layers crossfade (swaync unfold parity)
-                    let key_click = key;
-                    let set_flag = self.expanded_groups.clone();
-                    let apply_click = apply;
-                    let click = gtk::GestureClick::new();
-                    click.connect_released(move |_, _, _, _| {
-                        let now = toggle(&key_click, &set_flag);
-                        apply_click(now);
-                    });
-                    group.add_controller(click);
-
-                    // dismiss every notification of the group
-                    let dbus_all = self.dbus.clone();
-                    dismiss_all.connect_clicked(move |_| {
-                        for id in &ids {
-                            let _ = dbus_all.send(DbusCommand::Dismiss {
-                                id: *id,
-                                reason: CLOSED_DISMISSED,
-                            });
-                        }
-                    });
-
-                    rows.push(group.upcast());
-                }
-            }
-            let count = groups.len();
-            let empty = groups.is_empty();
-            drop(store);
-            *self.time_labels.borrow_mut() = registry;
-            (rows, count, empty)
-        };
-        (rows, count, empty)
-    }
-}
-
-/// Timestamp for a history row: "Now" within a minute, HH:MM after.
-fn time_label_text(time: i64, now: i64) -> String {
-    let dt = now.saturating_sub(time);
-    if dt < 60 {
-        "Now".to_string()
-    } else {
-        glib::DateTime::from_unix_local(time)
-            .and_then(|t| t.format("%H:%M").map(|s| s.to_string()))
-            .unwrap_or_default()
-    }
-}
-
-/// Tick-based widget opacity fade; GTK has no built-in widget-opacity
-/// animation and CSS transitions do not apply to widget opacity.
-fn fade_widget(widget: &gtk::Widget, from: f64, to: f64, ms: u64, on_done: Box<dyn FnOnce()>) {
-    const STEPS: u64 = 12;
-    let step_ms = (ms / STEPS).max(10);
-    let w = widget.clone();
-    let mut i = 0u64;
-    let mut on_done = Some(on_done);
-    gtk::glib::timeout_add_local(std::time::Duration::from_millis(step_ms), move || {
-        i += 1;
-        let t = (i as f64 / STEPS as f64).min(1.0);
-        w.set_opacity(from + (to - from) * t);
-        if i >= STEPS {
-            if let Some(done) = on_done.take() {
-                done();
-            }
-            glib::ControlFlow::Break
-        } else {
-            glib::ControlFlow::Continue
-        }
-    });
-}
-
-/// Grid of exec buttons (buttons-grid / menubar parity).
-fn buttons_grid(buttons: &[ButtonDef]) -> gtk::Widget {
-    let wrap = gtk::Box::new(gtk::Orientation::Vertical, 0);
-    wrap.add_css_class("widget-buttons-grid");
-    let flow = gtk::FlowBox::new();
-    flow.set_max_children_per_line(4);
-    flow.set_min_children_per_line(3);
-    flow.set_selection_mode(gtk::SelectionMode::None);
-    flow.set_homogeneous(true);
-    for b in buttons {
-        let btn = gtk::Button::with_label(&b.label);
-        let cmd = b.command.clone();
-        btn.connect_clicked(move |_| spawn_sh(&cmd));
-        let cmd_alt = b.command_alt.clone();
-        if let Some(alt) = &cmd_alt {
-            // The alternate command is otherwise undiscoverable.
-            btn.set_tooltip_text(Some(&format!("Right-click: {alt}")));
-        }
-        let gesture = gtk::GestureClick::new();
-        gesture.set_button(3); // right click
-        gesture.connect_released(move |_, _, _, _| {
-            if let Some(cmd) = &cmd_alt {
-                spawn_sh(cmd);
-            }
-        });
-        btn.add_controller(gesture);
-        flow.append(&btn);
-    }
-    wrap.append(&flow);
-    wrap.upcast()
-}
-
-fn spawn_sh(command: &str) {
-    let cmd = command.to_string();
-    std::thread::spawn(move || {
-        let _ = std::process::Command::new("sh")
-            .arg("-c")
-            .arg(&cmd)
-            .status();
-    });
-}
-
-/// Read the first available backlight device: (name, max, current).
-fn backlight_status() -> Option<(String, u32, u32)> {
-    let dir = std::fs::read_dir("/sys/class/backlight").ok()?;
-    let entry = dir.flatten().next()?;
-    let name = entry.file_name().to_string_lossy().to_string();
-    let max: u32 = std::fs::read_to_string(format!("/sys/class/backlight/{name}/max_brightness"))
-        .ok()?
-        .trim()
-        .parse()
-        .ok()?;
-    let cur: u32 = std::fs::read_to_string(format!("/sys/class/backlight/{name}/brightness"))
-        .ok()?
-        .trim()
-        .parse()
-        .ok()?;
-    Some((name, max, cur))
-}
-
-/// One MPRIS player card: art, identity/title/artist, transport buttons.
-fn mpris_row(p: &PlayerInfo) -> gtk::Widget {
-    let row = gtk::Box::new(gtk::Orientation::Vertical, 4);
-    row.add_css_class("widget-mpris-player");
-    row.add_css_class("widget-mpris");
-
-    let top = gtk::Box::new(gtk::Orientation::Horizontal, 8);
-    if let Some(art) = &p.art_path
-        && let Ok(texture) = gtk4::gdk::Texture::from_file(&gtk::gio::File::for_path(art))
-    {
-        let img = gtk::Image::from_paintable(Some(&texture));
-        img.set_pixel_size(48);
-        img.add_css_class("widget-mpris-album-art");
-        top.append(&img);
-    }
-    let titles = gtk::Box::new(gtk::Orientation::Vertical, 2);
-    let identity = gtk::Label::new(Some(&p.identity));
-    identity.add_css_class("widget-mpris-subtitle");
-    identity.set_xalign(0.0);
-    let mut markup = String::new();
-    if !p.title.is_empty() {
-        markup.push_str(&glib::markup_escape_text(&p.title));
-    }
-    if !p.artist.is_empty() {
-        if !markup.is_empty() {
-            markup.push('\n');
-        }
-        markup.push_str(&format!(
-            "<span size='smaller' opacity='0.8'>{}</span>",
-            glib::markup_escape_text(&p.artist)
-        ));
-    }
-    if markup.is_empty() {
-        markup = glib::markup_escape_text(&p.identity).to_string();
-    }
-    let track = gtk::Label::new(None);
-    track.set_markup(&markup);
-    track.set_xalign(0.0);
-    track.set_ellipsize(gtk4::pango::EllipsizeMode::End);
-    titles.append(&identity);
-    titles.append(&track);
-    top.append(&titles);
-    row.append(&top);
-
-    let controls = gtk::Box::new(gtk::Orientation::Horizontal, 6);
-    controls.set_halign(gtk::Align::Center);
-    let mk = |icon: &str,
-              fallback: &str,
-              tooltip: &str,
-              method: &'static str,
-              enabled: bool,
-              bus: &str| {
-        let btn = gtk::Button::new();
-        crate::icons::button_icon(&btn, icon, fallback);
-        btn.set_tooltip_text(Some(tooltip));
-        btn.update_property(&[gtk4::accessible::Property::Label(tooltip)]);
-        btn.set_sensitive(enabled);
-        let bus = bus.to_string();
-        btn.connect_clicked(move |_| {
-            crate::mpris::player_command(&bus, method);
-        });
-        btn
-    };
-    controls.append(&mk(
-        "media-skip-backward-symbolic",
-        "⏮",
-        "Previous track",
-        "Previous",
-        p.can_prev,
-        &p.bus,
-    ));
-    let (play_icon, play_glyph) = if p.playing {
-        ("media-playback-pause-symbolic", "⏸")
-    } else {
-        ("media-playback-start-symbolic", "▶")
-    };
-    controls.append(&mk(
-        play_icon,
-        play_glyph,
-        if p.playing { "Pause" } else { "Play" },
-        "PlayPause",
-        p.can_play_pause,
-        &p.bus,
-    ));
-    controls.append(&mk(
-        "media-skip-forward-symbolic",
-        "⏭",
-        "Next track",
-        "Next",
-        p.can_next,
-        &p.bus,
-    ));
-    row.append(&controls);
-
-    row.upcast()
-}
-
-/// One history row, structurally mirroring the popup card so themes style
-/// both the same way: .notification-background > .notification >
-/// .notification-default-action > .notification-content >
-/// (.image/.text-box/.summary/.body/.time) + .notification-actions.
-fn history_row(
-    p: &NotifyParams,
-    dbus: &mpsc::Sender<DbusCommand>,
-    id: u32,
-    cfg: &Config,
-    registry: &mut Vec<(i64, gtk::Label)>,
-) -> gtk::Widget {
-    // Two-level DOM (swaync parity): .notification-row wraps the
-    // .notification-background surface so theme selectors chain.
-    let list_row = gtk::Box::new(gtk::Orientation::Vertical, 0);
-    list_row.add_css_class("notification-row");
-    let background = gtk::Box::new(gtk::Orientation::Vertical, 0);
-    background.add_css_class("notification-background");
-    let row = gtk::Box::new(gtk::Orientation::Vertical, 2);
-    row.add_css_class("notification");
-    row.add_css_class(p.urgency.css_class());
-    let content = gtk::Box::new(gtk::Orientation::Vertical, 2);
-    content.add_css_class("notification-content");
-    // The themed surface slides inside a clipped SlideBin: translation
-    // happens via a child transform, so swiping never grows the row's
-    // minimum width (which used to stretch the row and summon a
-    // horizontal scrollbar) and nothing gets reflowed. The bin wraps the
-    // background box itself - that is where themes paint the card.
-    let slide = SlideBin::default();
-    slide.set_child(Some(background.upcast_ref()));
-    slide.set_hexpand(true);
-    background.append(&row);
-    list_row.append(&slide);
-
-    // The clickable text surface (swaync's notification-default-action).
-    let default_action = gtk::Box::new(gtk::Orientation::Vertical, 0);
-    default_action.add_css_class("notification-default-action");
-    default_action.append(&content);
-
-    let header = gtk::Box::new(gtk::Orientation::Horizontal, 6);
-
-    // App icon: same priority chain as popups (swaync parity).
-    let icon = gtk::Image::new();
-    icon.add_css_class("image");
-    crate::icons::set_notification_image(&icon, p, cfg.image_visibility);
-    if icon.storage_type() != gtk::ImageType::Empty {
-        icon.set_pixel_size(cfg.notification_icon_size / 2);
-        icon.set_valign(gtk::Align::Start);
-        header.append(&icon);
-    }
-
-    // Theme typography lives under .text-box in swaync themes.
-    let text_box = gtk::Box::new(gtk::Orientation::Vertical, 2);
-    text_box.add_css_class("text-box");
-    let summary = gtk::Label::new(None);
-    summary.add_css_class("summary");
-    summary.set_xalign(0.0);
-    summary.set_wrap(true);
-    summary.set_lines(2);
-    summary.set_ellipsize(pango::EllipsizeMode::End);
-    summary.set_hexpand(true);
-    summary.set_markup(&crate::notification_window::markup_or_plain(&p.summary));
-    text_box.append(&summary);
-
-    if !p.body.is_empty() {
-        let body = gtk::Label::new(None);
-        body.add_css_class("body");
-        body.set_xalign(0.0);
-        body.set_wrap(true);
-        body.set_lines(2);
-        body.set_ellipsize(pango::EllipsizeMode::End);
-        body.set_markup(&crate::notification_window::markup_or_plain(&p.body));
-        text_box.append(&body);
-    }
-    header.append(&text_box);
-
-    // Time label; registered so it ages from "Now" to HH:MM live.
-    let now = glib::DateTime::now_local()
-        .map(|t| t.to_unix())
-        .unwrap_or(0);
-    let time_lbl = gtk::Label::new(Some(&time_label_text(p.time, now)));
-    time_lbl.add_css_class("time");
-    time_lbl.set_valign(gtk::Align::Start);
-    registry.push((p.time, time_lbl.clone()));
-    header.append(&time_lbl);
-    content.append(&header);
-
-    // Close button overlays the card's top-right corner (swaync parity);
-    // revealed on hover or keyboard focus.
-    let dbus_tx = dbus.clone();
-    let close = close_button(move || {
-        let _ = dbus_tx.send(DbusCommand::Dismiss {
-            id,
-            reason: CLOSED_DISMISSED,
-        });
-    });
-    close.set_valign(gtk::Align::Start);
-    close.set_halign(gtk::Align::End);
-    close.set_margin_top(7);
-    close.set_margin_end(7);
-    close.set_opacity(0.0);
-    close.set_can_target(false);
-
-    // the close button overlays the card's top-right corner, above the
-    // time label (swaync parity); hover/focus reveal via the shared helper
-    attach_close_reveal(&background, close.upcast_ref());
-    let overlay = gtk::Overlay::new();
-    overlay.set_child(Some(&default_action));
-    overlay.add_overlay(&close);
-    row.append(&overlay);
-
-    // Default action: clicking the text surface activates it (swaync CC
-    // parity). xdg-activation is not wired for history clicks.
-    if p.default_action.is_some() {
-        let click = gtk::GestureClick::new();
-        let dbus_click = dbus.clone();
-        let param_click = p.clone();
-        click.connect_released(move |_, _, _, _| {
-            invoke_action(&dbus_click, None, &param_click, "default".to_string());
-        });
-        default_action.add_controller(click);
-    }
-
-    // Action buttons container: ALWAYS the last child of .notification
-    // (swaync DOM). Themes target `> *:last-child > *` for action buttons;
-    // when a notification has no actions the empty container keeps those
-    // rules from inflating the content and the close button (the "pill").
-    let actions = gtk::Box::new(gtk::Orientation::Horizontal, 6);
-    actions.add_css_class("notification-actions");
-    actions.set_homogeneous(true);
-    for action in &p.actions {
-        let btn = gtk::Button::with_label(&action.text);
-        btn.add_css_class("notification-action");
-        let key = action.identifier.clone();
-        let dbus_act = dbus.clone();
-        let param_act = p.clone();
-        btn.connect_clicked(move |_| {
-            invoke_action(&dbus_act, None, &param_act, key.clone());
-        });
-        actions.append(&btn);
-    }
-    row.append(&actions);
-
-    // swipe-to-dismiss with the card following the pointer; the SlideBin
-    // translates the card without reflowing it or growing the row
-    {
-        let slide_drag = slide.clone();
-        let bg_drag = background.clone();
-        let drag = gtk::GestureDrag::new();
-        drag.connect_drag_update(move |_, dx, _| {
-            slide_drag.set_offset(dx);
-            bg_drag.set_opacity((1.0 - dx.abs() / 700.0).max(0.35));
-        });
-        let slide_end = slide.clone();
-        let bg_end = background.clone();
-        let dbus_end = dbus.clone();
-        drag.connect_drag_end(move |_, dx, _| {
-            slide_end.set_offset(0.0);
-            bg_end.set_opacity(1.0);
-            if dx.abs() > 100.0 {
-                let _ = dbus_end.send(DbusCommand::Dismiss {
-                    id,
+        clear.set_tooltip_text(Some("Dismiss all notifications"));
+        clear.connect_clicked({
+            let dbus = self.actions.dbus.clone();
+            move |_| {
+                let _ = dbus.send(DbusCommand::DismissAll {
                     reason: CLOSED_DISMISSED,
                 });
             }
         });
-        background.add_controller(drag);
+        self.clear_buttons.borrow_mut().push(clear.clone());
+        clear
     }
 
-    list_row.upcast()
+    fn build_dnd(self: &Rc<Self>, config: Option<&WidgetConfig>) -> gtk::Widget {
+        let text = match config {
+            Some(WidgetConfig::Dnd { text: Some(text) }) => text,
+            _ => "Do not disturb",
+        };
+        let row = gtk::Box::new(gtk::Orientation::Horizontal, 9);
+        row.add_css_class("widget-dnd");
+        let icon = gtk::Image::from_icon_name("notifications-disabled-symbolic");
+        icon.set_pixel_size(16);
+        row.append(&icon);
+        let label = gtk::Label::new(Some(text));
+        label.set_hexpand(true);
+        label.set_xalign(0.0);
+        label.set_ellipsize(pango::EllipsizeMode::End);
+        row.append(&label);
+        let switch = gtk::Switch::new();
+        switch.set_valign(gtk::Align::Center);
+        switch.set_active(self.shared.dnd.load(Ordering::Relaxed));
+        switch.update_property(&[gtk::accessible::Property::Label(text)]);
+        switch.connect_active_notify({
+            let center = Rc::downgrade(self);
+            move |switch| {
+                if let Some(center) = center.upgrade() {
+                    let state = switch.is_active();
+                    if center.shared.dnd.swap(state, Ordering::Relaxed) != state {
+                        crate::config::save_dnd(state);
+                        center.sync_dnd(state);
+                    }
+                }
+            }
+        });
+        row.append(&switch);
+        self.dnd_switches.borrow_mut().push(switch);
+        row.upcast()
+    }
+
+    fn sync_dnd(&self, active: bool) {
+        for switch in self.dnd_switches.borrow().iter() {
+            switch.set_active(active);
+        }
+    }
+
+    fn build_label(&self, config: Option<&WidgetConfig>) -> gtk::Widget {
+        let row = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+        row.add_css_class("widget-label");
+        if let Some(WidgetConfig::Label {
+            text,
+            clear_all_button,
+        }) = config
+        {
+            if let Some(text) = text {
+                let label = gtk::Label::new(Some(text));
+                label.set_wrap(true);
+                label.set_xalign(0.0);
+                label.set_hexpand(true);
+                row.append(&label);
+            }
+            if clear_all_button.unwrap_or(false) {
+                row.append(&self.clear_button(false));
+            }
+        }
+        row.upcast()
+    }
+
+    fn sync_history(self: &Rc<Self>) {
+        let store = self.store.borrow();
+        let count = store.entries.len();
+        if let Some(label) = self.count.borrow().as_ref() {
+            label.set_text(&count.to_string());
+        }
+        for clear in self.clear_buttons.borrow().iter() {
+            clear.set_sensitive(count != 0);
+        }
+        let mut history_ref = self.history.borrow_mut();
+        let Some(history) = history_ref.as_mut() else {
+            return;
+        };
+        let groups = store.groups();
+        let keys: HashSet<_> = groups.iter().map(|g| g[0].name_id.as_str()).collect();
+        self.expanded
+            .borrow_mut()
+            .retain(|key| keys.contains(key.as_str()));
+        history.rows.retain(|key, group| {
+            let keep = keys.contains(key.as_str());
+            if !keep {
+                history.list.remove(&group.root);
+            }
+            keep
+        });
+        let mut previous = None;
+        for items in groups {
+            let key = items[0].name_id.clone();
+            let existing = history.rows.get(&key);
+            let unchanged = existing.is_some_and(|row| {
+                row.cards.len() == items.len()
+                    && row
+                        .cards
+                        .iter()
+                        .zip(&items)
+                        .all(|(card, item)| Arc::ptr_eq(&card.param, item))
+            });
+            if !unchanged {
+                let old = history.rows.remove(&key);
+                let focus = old.as_ref().and_then(|row| {
+                    gtk::prelude::GtkWindowExt::focus(&self.win)
+                        .filter(|focus| focus.is_ancestor(&row.root))
+                });
+                if let Some(old) = &old {
+                    history.list.remove(&old.root);
+                }
+                let row = self.build_group(
+                    items,
+                    old.map_or_else(Vec::new, |group| group.cards),
+                    focus.as_ref(),
+                );
+                history.list.append(&row.root);
+                if let Some(focus) = focus.filter(|focus| focus.is_ancestor(&row.root)) {
+                    focus.grab_focus();
+                }
+                history.rows.insert(key.clone(), row);
+            }
+            // Keep unrelated live widgets parented so scroll, keyboard
+            // focus and in-progress replies survive incoming notifications.
+            let current = history.rows[&key].root.clone();
+            if current.prev_sibling().as_ref() != previous.as_ref().map(gtk::Box::upcast_ref) {
+                history
+                    .list
+                    .reorder_child_after(&current, previous.as_ref());
+            }
+            previous = Some(current);
+        }
+        history
+            .stack
+            .set_visible_child_name(if count == 0 { "empty" } else { "list" });
+    }
+
+    fn build_group(
+        self: &Rc<Self>,
+        items: Vec<Arc<NotifyParams>>,
+        mut previous: Vec<HistoryCard>,
+        focus: Option<&gtk::Widget>,
+    ) -> Group {
+        let root = gtk::Box::new(gtk::Orientation::Vertical, 0);
+        let actions = CardActions {
+            before_invoke: Some(Rc::new({
+                let center = Rc::downgrade(self);
+                move || {
+                    if let Some(center) = center.upgrade() {
+                        center.set_visibility(false);
+                    }
+                }
+            })),
+            ..self.actions.clone()
+        };
+        let cfg = self.cfg.borrow();
+        let cards: Vec<_> = items
+            .iter()
+            .map(|param| {
+                if let Some(index) = previous
+                    .iter()
+                    .position(|card| Arc::ptr_eq(&card.param, param))
+                {
+                    let card = previous.swap_remove(index);
+                    if let Some(parent) = card.widget.parent().and_downcast::<gtk::Box>() {
+                        parent.remove(&card.widget);
+                    }
+                    card
+                } else {
+                    let time = gtk::Label::new(Some(&time_text(param.time, now())));
+                    let widget = build_card(param, &cfg, &actions, Some(&time));
+                    HistoryCard {
+                        param: param.clone(),
+                        widget,
+                        time,
+                    }
+                }
+            })
+            .collect();
+
+        let top = &items[0];
+        if items.len() == 1 {
+            root.append(&cards[0].widget);
+            return Group { root, cards };
+        }
+
+        root.add_css_class("notification-group");
+        let header = gtk::Box::new(gtk::Orientation::Horizontal, 5);
+        header.add_css_class("notification-group-header");
+        let toggle = gtk::ToggleButton::new();
+        toggle.add_css_class("group-toggle");
+        toggle.set_hexpand(true);
+        let toggle_content = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+        let arrow = gtk::Image::new();
+        toggle_content.append(&arrow);
+        let name = gtk::Label::new(Some(&top.display_name));
+        name.set_ellipsize(pango::EllipsizeMode::End);
+        name.set_xalign(0.0);
+        toggle_content.append(&name);
+        let count = gtk::Label::new(Some(&items.len().to_string()));
+        count.add_css_class("cc-count");
+        count.set_valign(gtk::Align::Center);
+        toggle_content.append(&count);
+        toggle.set_child(Some(&toggle_content));
+        toggle.update_property(&[gtk::accessible::Property::Label(&format!(
+            "{}: {} notifications",
+            top.display_name,
+            items.len()
+        ))]);
+        header.append(&toggle);
+
+        let clear = gtk::Button::with_label("Clear group");
+        clear.add_css_class("group-clear");
+        let ids: Vec<_> = items.iter().map(|param| param.applied_id).collect();
+        clear.connect_clicked({
+            let dbus = self.actions.dbus.clone();
+            move |_| {
+                for id in &ids {
+                    let _ = dbus.send(DbusCommand::Dismiss {
+                        id: *id,
+                        reason: CLOSED_DISMISSED,
+                    });
+                }
+            }
+        });
+        header.append(&clear);
+        root.append(&header);
+        root.append(&cards[0].widget);
+
+        let key = top.name_id.clone();
+        if focus.is_some_and(|focus| {
+            cards[1..]
+                .iter()
+                .any(|card| focus.is_ancestor(&card.widget))
+        }) {
+            self.expanded.borrow_mut().insert(key.clone());
+        }
+        let expanded = self.expanded.borrow().contains(&key);
+        let edge = gtk::Box::new(gtk::Orientation::Vertical, 0);
+        edge.add_css_class("notification-stack-edge");
+        let stack = vertical_revealer(&edge, !expanded);
+        root.append(&stack);
+
+        let rest = gtk::Box::new(gtk::Orientation::Vertical, 6);
+        rest.add_css_class("notification-group-rest");
+        rest.set_sensitive(expanded);
+        for card in &cards[1..] {
+            rest.append(&card.widget);
+        }
+        let rows = vertical_revealer(&rest, expanded);
+        root.append(&rows);
+        toggle.set_active(expanded);
+        arrow.set_icon_name(Some(if expanded {
+            "pan-down-symbolic"
+        } else {
+            "pan-end-symbolic"
+        }));
+        toggle.connect_toggled({
+            let center = Rc::downgrade(self);
+            move |button| {
+                let open = button.is_active();
+                if let Some(center) = center.upgrade() {
+                    if open {
+                        center.expanded.borrow_mut().insert(key.clone());
+                    } else {
+                        center.expanded.borrow_mut().remove(&key);
+                    }
+                }
+                arrow.set_icon_name(Some(if open {
+                    "pan-down-symbolic"
+                } else {
+                    "pan-end-symbolic"
+                }));
+                rest.set_sensitive(open);
+                rows.set_reveal_child(open);
+                stack.set_reveal_child(!open);
+            }
+        });
+        Group { root, cards }
+    }
+
+    fn refresh_times(&self) {
+        if let Some(history) = self.history.borrow().as_ref() {
+            let now = now();
+            for group in history.rows.values() {
+                for card in &group.cards {
+                    card.time.set_text(&time_text(card.param.time, now));
+                }
+            }
+        }
+    }
+
+    fn build_volume(self: &Rc<Self>) -> gtk::Widget {
+        let root = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+        root.add_css_class("widget-volume");
+        let mute = gtk::ToggleButton::new();
+        mute.add_css_class("icon-button");
+        mute.set_icon_name("audio-volume-high-symbolic");
+        mute.set_tooltip_text(Some("Mute output"));
+        mute.update_property(&[gtk::accessible::Property::Label("Mute output")]);
+        let slider = gtk::Scale::with_range(gtk::Orientation::Horizontal, 0.0, 100.0, 1.0);
+        slider.set_hexpand(true);
+        slider.update_property(&[gtk::accessible::Property::Label("Output volume")]);
+        let label = gtk::Label::new(Some("Unavailable"));
+        label.add_css_class("volume-value");
+        slider.set_sensitive(false);
+        mute.set_sensitive(false);
+        slider.connect_value_changed({
+            let center = Rc::downgrade(self);
+            move |slider| {
+                if let Some(center) = center.upgrade()
+                    && !center.syncing_volume.get()
+                    && let (Some(pulse), Some(state)) =
+                        (&center.pulse, center.volume_state.borrow().as_ref())
+                {
+                    pulse.set_percent(&state.sink_name, slider.value() as u32);
+                }
+            }
+        });
+        mute.connect_toggled({
+            let center = Rc::downgrade(self);
+            move |button| {
+                if let Some(center) = center.upgrade()
+                    && !center.syncing_volume.get()
+                    && let (Some(pulse), Some(state)) =
+                        (&center.pulse, center.volume_state.borrow().as_ref())
+                {
+                    pulse.set_muted(&state.sink_name, button.is_active());
+                }
+            }
+        });
+        root.append(&mute);
+        root.append(&slider);
+        root.append(&label);
+        let volume = VolumeWidget {
+            mute,
+            slider,
+            label,
+        };
+        if let Some(state) = self.volume_state.borrow().as_ref() {
+            volume.render(state);
+        }
+        *self.volume.borrow_mut() = Some(volume);
+        root.upcast()
+    }
+
+    pub fn handle_volume(&self, state: VolumeState) {
+        if let Some(widget) = self.volume.borrow().as_ref() {
+            self.syncing_volume.set(true);
+            widget.render(&state);
+            self.syncing_volume.set(false);
+        }
+        *self.volume_state.borrow_mut() = Some(state);
+    }
+
+    pub fn handle_mpris(&self, players: Vec<PlayerInfo>) {
+        *self.players.borrow_mut() = players;
+        self.render_players();
+    }
+
+    fn render_players(&self) {
+        let widget = self.mpris_box.borrow();
+        let Some(container) = widget.as_ref() else {
+            return;
+        };
+        while let Some(child) = container.first_child() {
+            container.remove(&child);
+        }
+        let players = self.players.borrow();
+        container.set_visible(!players.is_empty());
+        for player in players.iter() {
+            container.append(&mpris_row(player));
+        }
+    }
 }
 
-/// Re-export for the scripting module's notify hook (unused yet by it,
-/// kept to avoid an import cycle).
-#[allow(unused_imports)]
-use scripts as _scripts_mod;
+fn vertical_revealer(child: &impl IsA<gtk::Widget>, open: bool) -> gtk::Revealer {
+    let revealer = gtk::Revealer::new();
+    revealer.set_transition_type(gtk::RevealerTransitionType::SlideDown);
+    revealer.set_transition_duration(220);
+    revealer.set_child(Some(child));
+    revealer.set_reveal_child(open);
+    revealer
+}
+
+fn now() -> i64 {
+    glib::DateTime::now_local()
+        .map(|t| t.to_unix())
+        .unwrap_or_default()
+}
+
+fn time_text(timestamp: i64, now: i64) -> String {
+    if now.saturating_sub(timestamp) < 60 {
+        return "Now".to_string();
+    }
+    glib::DateTime::from_unix_local(timestamp)
+        .and_then(|time| {
+            let today = glib::DateTime::from_unix_local(now)?;
+            let format = if time.year() == today.year() && time.day_of_year() == today.day_of_year()
+            {
+                "%H:%M"
+            } else {
+                "%b %e"
+            };
+            time.format(format)
+        })
+        .map(|s| s.to_string())
+        .unwrap_or_default()
+}
+
+fn buttons_grid(buttons: &[ButtonDef]) -> gtk::FlowBox {
+    let flow = gtk::FlowBox::new();
+    flow.add_css_class("widget-buttons-grid");
+    flow.set_max_children_per_line(4);
+    flow.set_selection_mode(gtk::SelectionMode::None);
+    flow.set_homogeneous(true);
+    for spec in buttons {
+        let button = gtk::Button::with_label(&spec.label);
+        button.set_can_shrink(true);
+        button.connect_clicked({
+            let command = spec.command.clone();
+            move |_| spawn_sh(&command)
+        });
+        if let Some(command) = &spec.command_alt {
+            button.set_tooltip_text(Some(&format!("Right-click: {command}")));
+            let right_click = gtk::GestureClick::new();
+            right_click.set_button(3);
+            let command = command.clone();
+            right_click.connect_released(move |_, _, _, _| spawn_sh(&command));
+            button.add_controller(right_click);
+        }
+        flow.append(&button);
+    }
+    flow
+}
+
+fn spawn_sh(command: &str) {
+    let command = command.to_string();
+    std::thread::spawn(move || {
+        let _ = std::process::Command::new("sh")
+            .arg("-c")
+            .arg(command)
+            .status();
+    });
+}
+
+fn backlight_widget() -> Option<gtk::Box> {
+    let device = std::fs::read_dir("/sys/class/backlight")
+        .ok()?
+        .flatten()
+        .next()?
+        .path();
+    let max: u32 = std::fs::read_to_string(device.join("max_brightness"))
+        .ok()?
+        .trim()
+        .parse()
+        .ok()?;
+    let current: u32 = std::fs::read_to_string(device.join("brightness"))
+        .ok()?
+        .trim()
+        .parse()
+        .ok()?;
+    if max == 0 {
+        return None;
+    }
+    let row = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+    row.add_css_class("widget-backlight");
+    row.append(&gtk::Image::from_icon_name("display-brightness-symbolic"));
+    let slider = gtk::Scale::with_range(gtk::Orientation::Horizontal, 0.0, f64::from(max), 1.0);
+    slider.set_value(f64::from(current));
+    slider.set_hexpand(true);
+    slider.set_tooltip_text(Some("Screen brightness"));
+    slider.update_property(&[gtk::accessible::Property::Label("Screen brightness")]);
+    let pending = Rc::new(RefCell::new(None::<glib::SourceId>));
+    slider.connect_value_changed(move |slider| {
+        if let Some(old) = pending.borrow_mut().take() {
+            old.remove();
+        }
+        let value = slider.value() as u32;
+        let path = device.join("brightness");
+        let pending_copy = pending.clone();
+        *pending.borrow_mut() = Some(glib::timeout_add_local_once(
+            Duration::from_millis(115),
+            move || {
+                pending_copy.borrow_mut().take();
+                let _ = std::fs::write(path, value.to_string());
+            },
+        ));
+    });
+    row.append(&slider);
+    Some(row)
+}
+
+struct VolumeWidget {
+    mute: gtk::ToggleButton,
+    slider: gtk::Scale,
+    label: gtk::Label,
+}
+
+impl VolumeWidget {
+    fn render(&self, state: &VolumeState) {
+        self.slider.set_sensitive(true);
+        self.slider.set_value(f64::from(state.percent));
+        self.slider.set_tooltip_text(Some(&state.description));
+        self.mute.set_sensitive(true);
+        self.mute.set_active(state.muted);
+        self.mute.set_icon_name(if state.muted {
+            "audio-volume-muted-symbolic"
+        } else {
+            "audio-volume-high-symbolic"
+        });
+        self.label.set_text(&format!("{}%", state.percent));
+    }
+}
+
+fn mpris_row(player: &PlayerInfo) -> gtk::Box {
+    let row = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+    row.add_css_class("widget-mpris-player");
+    if let Some(art) = &player.art_path
+        && let Ok(texture) = gtk::gdk::Texture::from_file(&gtk::gio::File::for_path(art))
+    {
+        let image = gtk::Image::from_paintable(Some(&texture));
+        image.set_pixel_size(40);
+        image.add_css_class("widget-mpris-album-art");
+        row.append(&image);
+    }
+    let titles = gtk::Box::new(gtk::Orientation::Vertical, 2);
+    titles.set_valign(gtk::Align::Center);
+    titles.set_hexpand(true);
+    for (text, class) in [
+        (
+            if player.title.is_empty() {
+                &player.identity
+            } else {
+                &player.title
+            },
+            "media-title",
+        ),
+        (
+            if player.artist.is_empty() {
+                &player.identity
+            } else {
+                &player.artist
+            },
+            "media-subtitle",
+        ),
+    ] {
+        let label = gtk::Label::new(Some(text));
+        label.set_ellipsize(pango::EllipsizeMode::End);
+        label.set_xalign(0.0);
+        label.add_css_class(class);
+        titles.append(&label);
+    }
+    row.append(&titles);
+    let (icon, label, method) = if player.playing {
+        ("media-playback-pause-symbolic", "Pause", "Pause")
+    } else {
+        ("media-playback-start-symbolic", "Play", "Play")
+    };
+    for (icon, label, method, enabled) in [
+        (
+            "media-skip-backward-symbolic",
+            "Previous track",
+            "Previous",
+            player.can_prev,
+        ),
+        (icon, label, method, player.can_play_pause),
+        (
+            "media-skip-forward-symbolic",
+            "Next track",
+            "Next",
+            player.can_next,
+        ),
+    ] {
+        let button = icon_button(icon, label);
+        button.set_valign(gtk::Align::Center);
+        button.set_sensitive(enabled);
+        let bus = player.bus.clone();
+        button.connect_clicked(move |_| crate::mpris::player_command(&bus, method));
+        row.append(&button);
+    }
+    row
+}

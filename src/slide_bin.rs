@@ -1,13 +1,15 @@
 //! A bin that translates its child horizontally without affecting layout
 //! measure — the GTK4 equivalent of swaync's DismissibleWidget. The child
-//! keeps its full allocation (no reflow, no text re-wrapping) while it
-//! slides, the bin's own minimum width stays zero so the enclosing row
-//! never grows, and the child is clipped to the bin's bounds.
+//! keeps its full allocation (no reflow or re-wrapping) while it
+//! slides and is clipped to the bin's bounds.
 
-use gtk4::Widget;
+use std::cell::{Cell, RefCell};
+use std::rc::Rc;
+
 use gtk4::glib;
 use gtk4::prelude::*;
 use gtk4::subclass::prelude::*;
+use gtk4::{self as gtk, Widget};
 
 mod imp {
     use super::*;
@@ -24,6 +26,7 @@ mod imp {
         /// Horizontal child translation in pixels (positive = right).
         #[property(get, set = Self::set_offset, minimum = -5000.0, maximum = 5000.0)]
         pub offset: std::cell::Cell<f64>,
+        pub animation: RefCell<Option<gtk::TickCallbackId>>,
     }
 
     impl SlideBin {
@@ -41,6 +44,12 @@ mod imp {
     }
 
     impl ObjectImpl for SlideBin {
+        fn dispose(&self) {
+            if let Some(child) = self.obj().child() {
+                child.unparent();
+            }
+        }
+
         // Delegate to the derived_properties machinery so the "offset"
         // property actually gets registered on the class.
         fn properties() -> &'static [glib::ParamSpec] {
@@ -57,23 +66,41 @@ mod imp {
     }
 
     impl WidgetImpl for SlideBin {
+        fn request_mode(&self) -> gtk::SizeRequestMode {
+            gtk::SizeRequestMode::HeightForWidth
+        }
+
         fn measure(&self, orientation: gtk4::Orientation, for_size: i32) -> (i32, i32, i32, i32) {
             let widget = self.obj();
             match (widget.child(), orientation) {
-                // Horizontal: report no minimum so the sliding child can
-                // never grow the enclosing row (that used to stretch it
-                // and summon a horizontal scrollbar).
-                (Some(_), gtk4::Orientation::Horizontal) => (0, 0, -1, -1),
+                (Some(child), gtk4::Orientation::Horizontal) => {
+                    let width = widget.width_request();
+                    if width > 0 {
+                        (width, width, -1, -1)
+                    } else {
+                        child.measure(orientation, for_size)
+                    }
+                }
                 // Vertical: keep the child's height so the row keeps its
                 // size.
-                (Some(child), _) => child.measure(orientation, for_size),
+                (Some(child), _) => {
+                    let width = if for_size >= 0 {
+                        for_size.max(child.measure(gtk::Orientation::Horizontal, -1).0)
+                    } else {
+                        for_size
+                    };
+                    child.measure(orientation, width)
+                }
                 (None, _) => (0, 0, -1, -1),
             }
         }
 
         fn size_allocate(&self, width: i32, height: i32, baseline: i32) {
             let widget = self.obj();
-            if let Some(child) = widget.child() {
+            if let Some(child) = widget.child()
+                && width > 0
+                && height > 0
+            {
                 let transform = gtk4::gsk::Transform::new()
                     .translate(&gtk4::graphene::Point::new(self.offset.get() as f32, 0.0));
                 child.allocate(width, height, baseline, Some(transform));
@@ -82,16 +109,11 @@ mod imp {
 
         fn snapshot(&self, snapshot: &gtk4::Snapshot) {
             let widget = self.obj();
-            if let Some(child) = widget.child() {
-                let bounds = gtk4::graphene::Rect::new(
-                    0.0,
-                    0.0,
-                    widget.width() as f32,
-                    widget.height() as f32,
-                );
-                snapshot.push_clip(&bounds);
+            if let Some(child) = widget.child()
+                && widget.width() > 0
+                && widget.height() > 0
+            {
                 widget.snapshot_child(&child, snapshot);
-                snapshot.pop();
             }
         }
     }
@@ -105,27 +127,145 @@ glib::wrapper! {
 
 impl Default for SlideBin {
     fn default() -> Self {
-        glib::Object::new()
+        glib::Object::builder()
+            .property("overflow", gtk::Overflow::Hidden)
+            .build()
     }
 }
 
 impl SlideBin {
-    pub fn set_child(&self, child: Option<&Widget>) {
-        match child {
-            Some(child) => {
-                child.unparent();
-                child.set_parent(self);
-            }
-            None => {
-                if let Some(old) = self.child() {
-                    old.unparent();
-                }
-            }
-        }
+    pub fn set_child(&self, child: &impl IsA<Widget>) {
+        child.set_parent(self);
     }
 
     pub fn child(&self) -> Option<Widget> {
         self.first_child()
+    }
+
+    fn stop_animation(&self) {
+        if let Some(animation) = self.imp().animation.borrow_mut().take() {
+            animation.remove();
+        }
+    }
+
+    pub fn animate_to(&self, target: f64, duration_ms: u32, on_done: impl FnOnce() + 'static) {
+        self.stop_animation();
+        let from = self.offset();
+        let settings = self.settings();
+        let reduced_motion = settings
+            .find_property("gtk-interface-reduced-motion")
+            .is_some()
+            && glib::EnumValue::from_value(
+                &settings.property_value("gtk-interface-reduced-motion"),
+            )
+            .is_some_and(|(_, motion)| motion.nick() == "reduce");
+        if !settings.is_gtk_enable_animations()
+            || reduced_motion
+            || !self.is_mapped()
+            || from == target
+        {
+            self.set_offset(target);
+            on_done();
+            return;
+        }
+        let start = Cell::new(None);
+        let done = RefCell::new(Some(on_done));
+        let tick = self.add_tick_callback(move |slide, clock| {
+            let frame = clock.frame_time();
+            let elapsed = frame
+                - start.get().unwrap_or_else(|| {
+                    start.set(Some(frame));
+                    frame
+                });
+            let t = (elapsed as f64 / (f64::from(duration_ms) * 1000.0)).clamp(0.0, 1.0);
+            let ease_out = 1.0 - (1.0 - t).powi(3);
+            slide.set_offset(from + (target - from) * ease_out);
+            if t == 1.0 {
+                slide.imp().animation.borrow_mut().take();
+                if let Some(on_done) = done.borrow_mut().take() {
+                    on_done();
+                }
+                glib::ControlFlow::Break
+            } else {
+                glib::ControlFlow::Continue
+            }
+        });
+        *self.imp().animation.borrow_mut() = Some(tick);
+    }
+
+    pub fn attach_swipe(&self, surface: &impl IsA<Widget>, on_dismiss: impl Fn() + 'static) {
+        let drag = gtk::GestureDrag::new();
+        drag.set_propagation_phase(gtk::PropagationPhase::Capture);
+        let horizontal = Rc::new(Cell::new(false));
+        drag.connect_drag_begin({
+            let slide = self.downgrade();
+            let surface = surface.as_ref().downgrade();
+            let horizontal = horizontal.clone();
+            move |drag, x, y| {
+                horizontal.set(false);
+                if let (Some(slide), Some(surface)) = (slide.upgrade(), surface.upgrade()) {
+                    if !slide
+                        .pick(x, y, gtk::PickFlags::DEFAULT)
+                        .is_some_and(|target| target == surface || target.is_ancestor(&surface))
+                    {
+                        drag.set_state(gtk::EventSequenceState::Denied);
+                        return;
+                    }
+                    slide.stop_animation();
+                }
+            }
+        });
+        drag.connect_drag_update({
+            let slide = self.downgrade();
+            let horizontal = horizontal.clone();
+            move |drag, dx, dy| {
+                if !horizontal.get() {
+                    if dy.abs() > 10.0 && dy.abs() > dx.abs() {
+                        drag.set_state(gtk::EventSequenceState::Denied);
+                        return;
+                    }
+                    if dx.abs() <= 10.0 {
+                        return;
+                    }
+                    horizontal.set(drag.set_state(gtk::EventSequenceState::Claimed));
+                }
+                if horizontal.get()
+                    && let Some(slide) = slide.upgrade()
+                {
+                    slide.set_offset(dx);
+                }
+            }
+        });
+        drag.connect_drag_end({
+            let slide = self.downgrade();
+            let horizontal = horizontal.clone();
+            move |_, dx, _| {
+                if let Some(slide) = slide.upgrade()
+                    && horizontal.replace(false)
+                {
+                    if dx.abs() >= (f64::from(slide.width()) * 0.26).clamp(65.0, 120.0) {
+                        slide.animate_to(dx.signum() * f64::from(slide.width()), 170, || {});
+                        on_dismiss();
+                    } else {
+                        slide.animate_to(0.0, 160, || {});
+                    }
+                }
+            }
+        });
+        drag.connect_cancel({
+            let slide = self.downgrade();
+            move |_, _| {
+                if horizontal.replace(false)
+                    && let Some(slide) = slide.upgrade()
+                {
+                    slide.animate_to(0.0, 160, || {});
+                }
+            }
+        });
+        // Measure the drag in the stationary bin's coordinates. The card
+        // itself moves under the pointer, so its local delta would shrink
+        // again on release and lose an otherwise completed swipe.
+        self.add_controller(drag);
     }
 }
 

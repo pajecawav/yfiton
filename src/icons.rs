@@ -10,20 +10,6 @@ use gtk4::prelude::*;
 use crate::config::ImageVisibility;
 use crate::params::{ImageData, NotifyParams};
 
-/// Put a themed symbolic icon on a button; fall back to a text glyph when
-/// the icon theme lacks it (headless rigs, minimal icon themes).
-pub fn button_icon(btn: &impl gtk4::prelude::IsA<gtk::Button>, icon: &str, fallback: &str) {
-    let b = btn.as_ref();
-    let has = gdk::Display::default()
-        .map(|d| gtk::IconTheme::for_display(&d).has_icon(icon))
-        .unwrap_or(false);
-    if has {
-        b.set_icon_name(icon);
-    } else {
-        b.set_label(fallback);
-    }
-}
-
 /// Convert spec image-data (pixbuf-style RGB/RGBA, non-premultiplied,
 /// rowstrided) into a GdkTexture. gdk MemoryFormat::R8G8B8A8_PREMULTIPLIED
 /// matches the pixbuf byte order, so we only premultiply and repack rows.
@@ -42,13 +28,18 @@ pub fn texture_from_image_data(d: &ImageData) -> Option<gdk::MemoryTexture> {
     } else {
         w as usize * src_bpp
     };
-    let mut out = vec![0u8; w as usize * h as usize * 4];
+    let source_row = (w as usize).checked_mul(src_bpp)?;
+    let source_len = ((h - 1) as usize)
+        .checked_mul(src_stride)?
+        .checked_add(source_row)?;
+    if src_stride < source_row || d.data.len() < source_len {
+        return None;
+    }
+    let output_row = (w as usize).checked_mul(4)?;
+    let mut out = vec![0u8; output_row.checked_mul(h as usize)?];
     for y in 0..h as usize {
         for x in 0..w as usize {
             let src = y * src_stride + x * src_bpp;
-            if src + src_bpp > d.data.len() {
-                return None;
-            }
             let (r, g, b, a) = match src_bpp {
                 3 => (d.data[src], d.data[src + 1], d.data[src + 2], 255u8),
                 _ => (
@@ -71,7 +62,7 @@ pub fn texture_from_image_data(d: &ImageData) -> Option<gdk::MemoryTexture> {
         h,
         gdk::MemoryFormat::R8g8b8a8Premultiplied,
         &bytes,
-        w as usize * 4,
+        output_row,
     ))
 }
 

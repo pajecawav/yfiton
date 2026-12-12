@@ -1,7 +1,5 @@
 #!/usr/bin/env bash
-# Hover-state close-button capture: moves the headless cursor over the
-# newest popup so the close button reveals, screenshots yfiton AND the
-# reference swaync build with the same theme, then crops zoomed views.
+# Hover-state close-button capture for yfiton and the reference swaync build.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
@@ -15,7 +13,6 @@ mkdir -p "$T/config/yfiton" "$T/config/swaync"
 rm -rf "$T/xdg"; mkdir -p "$T/xdg"; chmod 700 "$T/xdg"
 rm -f "$T"/*.png "$T"/*.log 2>/dev/null || true
 
-cp "$USER_CSS" "$T/config/yfiton/style.css"
 cp "$USER_CSS" "$T/config/swaync/style.css"
 cat > "$T/config/yfiton/config.json" <<'EOF'
 { "widgets": ["title", "dnd", "notifications"] }
@@ -69,7 +66,7 @@ wait_name() {  # \$1 = grep pattern, \$2 = daemon pid
 }
 
 ########## yfiton ##########
-YFITON_EXPAND_FIRST=1 "$YFITON" > "\$T/yfiton.log" 2>&1 &
+"$YFITON" > "\$T/yfiton.log" 2>&1 &
 YF_PID=\$!
 wait_name yfiton "\$YF_PID" || { echo "FAIL: yfiton name" >&2; kill \$YF_PID \$SWAY_PID 2>/dev/null; exit 1; }
 notify-send -t 60000 -a 'Firefox' 'Third download' 'third-firefox-card.png downloaded'
@@ -79,15 +76,6 @@ hover_shot "\$T/yfiton-popups-hover.png"
 "$YFITON_CLIENT" toggle-cc >/dev/null 2>&1 || true
 sleep 0.8
 hover_shot "\$T/yfiton-cc-hover.png"
-# click the collapsed stack to expand it; capture mid-animation and settled
-swaymsg -s "\$SWAYSOCK" seat seat0 cursor set 1100 220 >/dev/null 2>&1 || true
-sleep 0.2
-swaymsg -s "\$SWAYSOCK" seat seat0 cursor press button1 >/dev/null 2>&1 || true
-swaymsg -s "\$SWAYSOCK" seat seat0 cursor release button1 >/dev/null 2>&1 || true
-sleep 0.1
-grim "\$T/yfiton-cc-expand-mid.png" >/dev/null 2>&1 || true
-sleep 0.5
-grim "\$T/yfiton-cc-expand.png" >/dev/null 2>&1 || true
 kill \$YF_PID 2>/dev/null || true
 sleep 0.5
 sleep 0.5
@@ -111,7 +99,7 @@ dbus-run-session -- bash "$T/session.sh"
 
 python3 - <<PYEOF
 from PIL import Image
-for name in ("yfiton-popups", "yfiton-cc", "yfiton-cc-expand-mid", "yfiton-cc-expand", "swaync-popups"):
+for name in ("yfiton-popups-hover", "yfiton-cc-hover", "swaync-popups-hover"):
     src = "$T/%s.png" % name
     try:
         img = Image.open(src).convert("RGB")

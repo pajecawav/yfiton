@@ -1,591 +1,379 @@
+@define-color yf_panel #1b1d2b;
+@define-color yf_card #282b3e;
+@define-color yf_well #202233;
+@define-color yf_border #42485f;
+@define-color yf_text #edf0fc;
+@define-color yf_secondary #c3cbe4;
+@define-color yf_muted #a9b3d1;
+@define-color yf_accent #b6c8ff;
+@define-color yf_urgent #ffc0c9;
 
-
-@define-color cc-bg rgba(46, 46, 46, 0.7);
-@define-color noti-border-color rgba(255, 255, 255, 0.15);
-@define-color noti-bg rgba(48, 48, 48, 0.8);
-@define-color noti-bg-opaque rgb(48, 48, 48);
-@define-color noti-bg-darker rgb(38, 38, 38);
-@define-color noti-bg-hover rgb(56, 56, 56);
-@define-color noti-bg-hover-opaque rgb(56, 56, 56);
-@define-color noti-bg-focus rgba(68, 68, 68, 0.6);
-@define-color noti-close-bg rgba(255, 255, 255, 0.1);
-@define-color noti-close-bg-hover rgba(255, 255, 255, 0.15);
-@define-color text-color rgb(255, 255, 255);
-@define-color text-color-disabled rgb(150, 150, 150);
-@define-color bg-selected rgb(0, 128, 255);
 .notification-window,
-.blankwindow {
+.control-center-window {
   background: transparent;
-}
-
-.close-button {
-  
-  background: rgb(78, 78, 78);
-  color: rgb(255, 255, 255);
-  text-shadow: none;
-  padding: 0;
-  border-radius: 100%;
-  margin-top: 8px;
-  margin-right: 8px;
   box-shadow: none;
-  border: none;
-  min-width: 24px;
-  min-height: 24px;
+  color: @yf_text;
 }
 
-.close-button:hover {
+.control-center-backdrop {
+  background: rgba(8, 10, 23, 0.14);
   box-shadow: none;
-  background: rgb(94, 94, 94);
-  transition: background 0.15s ease-in-out;
-  border: none;
-}
-
-.notification-row {
-  background: none;
-  outline: none;
-}
-
-.notification-row:focus {
-  background: rgba(68, 68, 68, 0.6);
-}
-
-.notification-row .notification-background {
-  padding: 6px 12px;
-}
-
-.notification-row .notification-background .notification {
-  
-  border-radius: 12px;
-  border: 1px solid rgba(255, 255, 255, 0.15);
-  padding: 0;
-  transition: background 0.15s ease-in-out;
-  background: rgba(48, 48, 48, 0.8);
-}
-
-.notification-row .notification-background .notification.low {
-  
-}
-
-.notification-row .notification-background .notification.normal {
-  
-}
-
-.notification-row .notification-background .notification.critical {
-  
-}
-
-.notification-row .notification-background .notification .notification-default-action {
-  
-  padding: 4px;
-  margin: 0;
-  box-shadow: none;
-  background: transparent;
-  border: none;
-  color: rgb(255, 255, 255);
-  transition: background 0.15s ease-in-out;
-  border-radius: 12px;
-}
-
-.notification-row .notification-background .notification .notification-default-action:hover {
-  -gtk-icon-filter: none;
-  background: rgb(56, 56, 56);
-}
-
-.notification-row .notification-background .notification .notification-default-action:not(:only-child) {
-  
-  border-bottom-left-radius: 0px;
-  border-bottom-right-radius: 0px;
-}
-
-.notification-row .notification-background .notification .notification-default-action .notification-content {
-  background: transparent;
-  border-radius: 12px;
-  padding: 0;
-}
-
-.notification-row .notification-background .notification .notification-default-action .notification-content .image {
-  
-  -gtk-icon-filter: none;
-  -gtk-icon-size: 64px;
-  border-radius: 100px;
-  
-  margin: 4px;
-}
-
-.notification-row .notification-background .notification .notification-default-action .notification-content .app-icon {
-  
-  -gtk-icon-filter: none;
-  -gtk-icon-size: calc(64px / 3);
-  -gtk-icon-shadow: 0 1px 4px black;
-  margin: 6px;
-}
-
-.notification-row .notification-background .notification .notification-default-action .notification-content .text-box label {
-  
-  filter: none;
-}
-
-.notification-row .notification-background .notification .notification-default-action .notification-content .text-box .summary {
-  
-  font-size: 16px;
-  font-weight: bold;
-  background: transparent;
-  color: rgb(255, 255, 255);
-  text-shadow: none;
-}
-
-.notification-row .notification-background .notification .notification-default-action .notification-content .text-box .time {
-  
-  font-size: 16px;
-  font-weight: bold;
-  background: transparent;
-  color: rgb(255, 255, 255);
-  text-shadow: none;
-  margin-right: 30px;
-}
-
-.notification-row .notification-background .notification .notification-default-action .notification-content .text-box .body {
-  
-  font-size: 15px;
-  font-weight: normal;
-  background: transparent;
-  color: rgb(255, 255, 255);
-  text-shadow: none;
-}
-
-.notification-row .notification-background .notification .notification-default-action .notification-content progressbar {
-  
-  margin-top: 4px;
-}
-
-.notification-row .notification-background .notification .notification-default-action .notification-content .body-image {
-  
-  margin-top: 4px;
-  background-color: white;
-  -gtk-icon-filter: none;
-}
-
-.notification-row .notification-background .notification .notification-default-action .notification-content .inline-reply {
-  
-  margin-top: 4px;
-}
-
-.notification-row .notification-background .notification .notification-default-action .notification-content .inline-reply .inline-reply-entry {
-  background: rgb(38, 38, 38);
-  color: rgb(255, 255, 255);
-  caret-color: rgb(255, 255, 255);
-  border: 1px solid rgba(255, 255, 255, 0.15);
-  border-radius: 12px;
-}
-
-.notification-row .notification-background .notification .notification-default-action .notification-content .inline-reply .inline-reply-button {
-  margin-left: 4px;
-  background: rgba(48, 48, 48, 0.8);
-  border: 1px solid rgba(255, 255, 255, 0.15);
-  border-radius: 12px;
-  color: rgb(255, 255, 255);
-}
-
-.notification-row .notification-background .notification .notification-default-action .notification-content .inline-reply .inline-reply-button:disabled {
-  background: initial;
-  color: rgb(150, 150, 150);
-  border: 1px solid rgba(255, 255, 255, 0.15);
-  border-color: transparent;
-}
-
-.notification-row .notification-background .notification .notification-default-action .notification-content .inline-reply .inline-reply-button:hover {
-  background: rgb(56, 56, 56);
-}
-
-.notification-row .notification-background .notification .notification-alt-actions {
-  background: none;
-  border-bottom-left-radius: 12px;
-  border-bottom-right-radius: 12px;
-  padding: 4px;
-}
-
-.notification-row .notification-background .notification .notification-action {
-  
-  margin: 4px;
-  padding: 0;
-}
-
-.notification-row .notification-background .notification .notification-action > button {
-  border-radius: 12px;
-  color: rgb(255, 255, 255);
-}
-
-.notification-group {
-  
-  transition: opacity 200ms ease-in-out;
-  
-}
-
-.notification-group:focus {
-  background: rgba(68, 68, 68, 0.6);
-}
-
-.notification-group.low {
-  
-}
-
-.notification-group.normal {
-  
-}
-
-.notification-group.critical {
-  
-}
-
-.notification-group .notification-group-close-button .close-button {
-  margin: 12px 20px;
-}
-
-.notification-group .notification-group-buttons, .notification-group .notification-group-headers {
-  margin: 0 16px;
-  color: rgb(255, 255, 255);
-}
-
-.notification-group .notification-group-headers {
-  
-}
-
-.notification-group .notification-group-headers .notification-group-icon {
-  color: rgb(255, 255, 255);
-  -gtk-icon-size: 32px;
-}
-
-.notification-group .notification-group-headers .notification-group-header {
-  color: rgb(255, 255, 255);
-}
-
-.notification-group .notification-group-buttons {
-  
-}
-
-.notification-group.collapsed {
-  
-}
-
-.notification-group.collapsed.not-expanded {
-  opacity: 0.4;
-}
-
-.notification-group.collapsed .notification-row .notification {
-  background-color: rgba(48, 48, 48, 1);
-}
-
-.notification-group.collapsed .notification-row:not(:last-child) {
-  
-  
-}
-
-.notification-group.collapsed .notification-row:not(:last-child) .notification-action,
-.notification-group.collapsed .notification-row:not(:last-child) .notification-default-action {
-  opacity: 0;
-}
-
-.notification-group.collapsed:hover .notification-row:not(:only-child) .notification {
-  background-color: rgb(56, 56, 56);
 }
 
 .control-center {
-  
-  background: rgba(46, 46, 46, 0.7);
-  color: rgb(255, 255, 255);
-  border-radius: 12px;
+  background: @yf_panel;
+  border: 1px solid @yf_border;
+  border-radius: 17px;
+  padding: 14px;
 }
 
-.control-center .control-center-list-placeholder {
-  
-  opacity: 0.5;
+.widget-title {
+  padding: 1px 0 3px;
 }
 
-.control-center .control-center-list,
-.control-center .cc-list {
-  background: transparent;
+.cc-title {
+  font-size: 19px;
+  font-weight: 730;
 }
 
-.control-center .control-center-list .notification {
-  box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.3), 0 1px 3px 1px rgba(0, 0, 0, 0.7), 0 2px 6px 2px rgba(0, 0, 0, 0.3);
+.cc-count {
+  background: @yf_well;
+  color: @yf_secondary;
+  border-radius: 10px;
+  padding: 2px 7px;
+  font-size: 11px;
+  font-weight: 700;
 }
 
-.control-center .control-center-list .notification .notification-default-action,
-.control-center .control-center-list .notification .notification-action {
-  transition: opacity 400ms ease-in-out, background 0.15s ease-in-out;
+.widget-title .cc-count {
+  background: @yf_card;
 }
 
-.control-center .control-center-list .notification .notification-default-action:hover,
-.control-center .control-center-list .notification .notification-action:hover {
-  background-color: rgb(56, 56, 56);
+.widget-dnd,
+.widget-volume,
+.widget-backlight {
+  background: @yf_well;
+  border: 1px solid @yf_border;
+  border-radius: 11px;
+  padding: 8px 10px;
+  color: @yf_secondary;
 }
 
-.blank-window {
-  
-  background: transparent;
+.widget-dnd {
+  margin-bottom: 4px;
 }
 
-.floating-notifications {
-  background: transparent;
-}
-
-.floating-notifications .notification {
-  box-shadow: none;
-}
-
-.widget {
-  margin: 8px;
-  padding: 8px;
-  border-radius: 12px;
-}
-
-.widget-title > label {
-  margin-right: 8px;
-  font-size: 1.5rem;
-}
-
-.widget-title > button {
-  margin-left: 8px;
-  border-radius: 12px;
-}
-
-.widget-dnd label {
-  color: rgb(255, 255, 255);
-  margin-right: 8px;
-  font-size: 1.1rem;
+.widget-dnd image,
+.widget-backlight image {
+  color: @yf_muted;
 }
 
 .widget-dnd switch {
-  border-radius: 12px;
-  margin-left: 8px;
+  min-width: 39px;
+  min-height: 23px;
+  background: @yf_card;
+  border: 1px solid #59617e;
+  border-radius: 20px;
+  color: @yf_muted;
+}
+
+.widget-dnd switch:checked {
+  background: @yf_accent;
+  border-color: @yf_accent;
+  color: @yf_panel;
 }
 
 .widget-dnd switch slider {
-  border-radius: 12px;
+  min-width: 17px;
+  min-height: 17px;
+  margin: 2px;
+  border: none;
+  border-radius: 20px;
+  background: @yf_secondary;
+  box-shadow: none;
 }
 
-.widget-label > label {
-  font-size: 1.1rem;
+.widget-dnd switch:checked slider {
+  background: @yf_panel;
 }
 
-:root {
-  --mpris-album-art-overlay: rgba(0, 0, 0, 0.55);
-  --mpris-button-hover: rgba(0, 0, 0, 0.5);
-  --mpris-album-art-icon-size: 96px;
-  --mpris-album-art-shadow: 0px 0px 10px rgba(0, 0, 0, 0.75);
-}
-
-.widget-mpris {
-  padding: 0;
-  
-}
-
-.widget-mpris .widget-mpris-player {
-  margin: 16px 20px;
-  border-radius: 12px;
-  box-shadow: 0px 0px 10px rgba(0, 0, 0, 0.75);
-}
-
-.widget-mpris .widget-mpris-player .mpris-background {
-  filter: blur(10px);
-}
-
-.widget-mpris .widget-mpris-player .mpris-overlay {
-  padding: 16px;
-  background-color: rgba(0, 0, 0, 0.55);
-}
-
-.widget-mpris .widget-mpris-player .mpris-overlay button:hover {
-  
-  background: rgb(56, 56, 56);
-}
-
-.widget-mpris .widget-mpris-player .mpris-overlay .widget-mpris-album-art {
-  border-radius: 12px;
-  box-shadow: 0px 0px 10px rgba(0, 0, 0, 0.75);
-  -gtk-icon-size: 96px;
-}
-
-.widget-mpris .widget-mpris-player .mpris-overlay .widget-mpris-title {
-  font-weight: bold;
-  font-size: 1.25rem;
-}
-
-.widget-mpris .widget-mpris-player .mpris-overlay .widget-mpris-subtitle {
-  font-size: 1.1rem;
-}
-
-.widget-mpris .widget-mpris-player .mpris-overlay > box > button {
-  
-}
-
-.widget-mpris .widget-mpris-player .mpris-overlay > box > button:hover {
-  background-color: rgba(0, 0, 0, 0.5);
-}
-
-.widget-mpris > box > button {
-  
-}
-
-.widget-mpris > box > button:disabled {
-  
-}
-
-.widget-buttons-grid flowboxchild > button {
-  border-radius: 12px;
-}
-
-.widget-buttons-grid flowboxchild > button.toggle:checked {
-  
-}
-
-.widget-menubar {
-  
-  
-}
-
-.widget-menubar > .menu-button-bar {
-  
-  
-  
-}
-
-.widget-menubar > .menu-button-bar > .start {
-  margin-left: 8px;
-}
-
-.widget-menubar > .menu-button-bar > .end {
-  margin-right: 8px;
-}
-
-.widget-menubar > .menu-button-bar > .widget-menubar-container button {
-  border-radius: 12px;
-  margin: 0 4px;
-}
-
-.widget-menubar > revealer * {
-  margin-top: 8px;
-}
-
-.widget-menubar > revealer * button {
-  border-radius: 12px;
-  margin: 8px;
-  margin-top: 0;
-}
-
-.widget-menubar > revealer * button:last-child {
-  margin-bottom: 0;
-}
-
-:root {
-  --widget-volume-row-icon-size: 24px;
-}
-
-.widget-volume row image {
-  -gtk-icon-size: 24px;
-}
-
-.per-app-volume {
-  background-color: rgb(48, 48, 48);
-  margin: 8px;
-  margin-bottom: 0;
-  border-radius: 12px;
-}
-
-.widget-slider label {
-  font-size: inherit;
-}
-
-.widget-inhibitors > label {
-  margin-right: 8px;
-  font-size: 1.5rem;
-}
-
-.widget-inhibitors > button {
-  margin-left: 8px;
-  border-radius: 12px;
-}
-
-:root {
-  --widget-calendar-font-size-day: 1.1rem;
-  --widget-calendar-font-size-date: 1.4rem;
-}
-
-.widget-calendar {
-  padding: 12px;
-  margin: 8px;
-}
-
-.widget-calendar .calendar-container .day-label {
-  font-size: 1.1rem;
-  font-weight: bold;
-  color: rgb(255, 255, 255);
-  margin-bottom: 2px;
-}
-
-.widget-calendar .calendar-container .date-label {
-  font-size: 1.4rem;
-  color: rgb(255, 255, 255);
-  opacity: 0.8;
-  margin-bottom: 8px;
-}
-
-.widget-calendar .calendar-container calendar {
-  background: rgba(48, 48, 48, 0.8);
-  border: 1px solid rgba(255, 255, 255, 0.15);
-  border-radius: 12px;
-  padding: 8px;
-  color: rgb(255, 255, 255);
-  font-size: 0.9rem;
-}
-
-/* Close buttons reveal on hover (swaync parity) */
-.notification-background .close-button {
-  opacity: 0;
-}
-
-.notification-background:hover .close-button {
-  opacity: 1;
-}
-
-.notification-row {
+.control-center scrolledwindow,
+.control-center viewport,
+.cc-list {
   background: transparent;
 }
 
-/* Grouped notifications: stacked deck (control center) */
-.notification-group .notification-stack-card {
-  min-height: 9px;
+.control-center scrollbar slider {
+  background: #67708e;
+}
+
+.cc-empty {
+  color: @yf_muted;
+  padding: 10px 12px 40px;
+  font-size: 13px;
+}
+
+.cc-empty image {
+  color: @yf_accent;
+  margin-bottom: 5px;
+}
+
+.cc-empty-title {
+  color: @yf_text;
+  font-size: 17px;
+  font-weight: 700;
+}
+
+.notification-row {
   padding: 0;
+}
+
+.notification-window .notification-row {
+  padding: 5px 5px 3px;
+}
+
+.notification {
+  background: @yf_card;
+  border: 1px solid @yf_border;
   border-radius: 12px;
+  padding: 8px 10px 9px;
+  color: @yf_text;
 }
 
-/* Stack layers peek below the collapsed group card */
-.notification-group .notification-stack-card {
-  background: rgba(48, 48, 48, 0.8);
-  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.15);
+.notification-window .notification {
+  box-shadow: 0 2px 5px rgba(8, 10, 22, 0.30);
 }
 
-/* Expanded group header: app title + collapse + dismiss-all */
+.notification.critical {
+  background: #342735;
+  border-color: #9d5d72;
+}
+
+.notification.low {
+  background: @yf_well;
+}
+
+.notification-meta {
+  margin-bottom: 2px;
+  font-size: 12px;
+  color: @yf_muted;
+}
+
+.app-name {
+  font-weight: 700;
+  color: @yf_secondary;
+}
+
+.notification-time {
+  font-size: 11px;
+}
+
+.urgent-label {
+  color: @yf_urgent;
+  font-weight: 700;
+}
+
+.notification-content {
+  padding: 0 2px 4px;
+}
+
+.summary {
+  font-weight: 720;
+  font-size: 15px;
+  color: @yf_text;
+}
+
+.body {
+  font-size: 13px;
+  color: @yf_secondary;
+}
+
+.notification label link {
+  color: @yf_accent;
+}
+
+.body-image {
+  background: @yf_well;
+  border-radius: 7px;
+  margin: 3px 0;
+  padding: 4px;
+}
+
+.notification progressbar {
+  margin: 4px 0 2px;
+}
+
+.notification progressbar trough {
+  min-height: 5px;
+  background: @yf_well;
+  border-radius: 5px;
+  border: none;
+}
+
+.notification progressbar progress {
+  min-height: 5px;
+  border-radius: 5px;
+  background: @yf_accent;
+  border: none;
+}
+
+.notification-actions,
+.inline-reply {
+  margin-top: 6px;
+}
+
+.control-center button,
+.notification-window button,
+.inline-reply-entry {
+  background: @yf_well;
+  color: @yf_text;
+  border: 1px solid @yf_border;
+  border-radius: 7px;
+  box-shadow: none;
+  padding: 3px 9px;
+  min-height: 23px;
+  font-size: 12px;
+  font-weight: 650;
+  transition: background-color 120ms ease-out, color 120ms ease-out;
+}
+
+.control-center button:hover,
+.notification-window button:hover {
+  background: #3a415b;
+}
+
+.control-center button:active,
+.control-center button:checked,
+.notification-window button:active {
+  background: #4a5474;
+}
+
+.control-center button:disabled,
+.notification-window button:disabled {
+  color: #858da9;
+  background: @yf_well;
+}
+
+.control-center button:focus-visible,
+.notification-window button:focus-visible,
+.control-center switch:focus-visible,
+.inline-reply-entry:focus-visible {
+  outline: 2px solid @yf_accent;
+  outline-offset: -2px;
+}
+
+button.notification-default-action {
+  padding: 0;
+  border: none;
+  min-height: 0;
+  background: transparent;
+}
+
+.notification button.notification-default-action:hover {
+  background: alpha(@yf_accent, 0.08);
+}
+
+.control-center button.icon-button,
+.notification-window button.icon-button {
+  min-width: 26px;
+  min-height: 26px;
+  padding: 0;
+  border-color: transparent;
+  background: transparent;
+  color: @yf_secondary;
+}
+
+.control-center button.icon-button:hover,
+.notification-window button.icon-button:hover {
+  background: #3a415b;
+  color: @yf_text;
+}
+
+.notification button.close-button {
+  min-width: 24px;
+  min-height: 24px;
+  color: @yf_muted;
+}
+
+.inline-reply-entry {
+  caret-color: @yf_text;
+  font-weight: 400;
+}
+
+.inline-reply-entry placeholder {
+  color: @yf_muted;
+  opacity: 1;
+}
+
+.inline-reply-entry selection {
+  background: @yf_accent;
+  color: @yf_panel;
+}
+
+button.inline-reply-button:not(:disabled) {
+  background: @yf_accent;
+  border-color: @yf_accent;
+  color: @yf_panel;
+}
+
+button.inline-reply-button:not(:disabled):hover {
+  background: #d3ddff;
+}
+
+.notification-group {
+  background: @yf_well;
+  border: 1px solid @yf_border;
+  border-radius: 13px;
+  padding: 4px;
+}
+
 .notification-group-header {
-  opacity: 0.8;
+  padding: 0 1px 4px;
 }
 
-/* Collapsed group count badge (×N on the top card) */
-.notification-group-count {
-  font-size: 0.8rem;
-  opacity: 0.85;
-  padding: 1px 7px;
-  border-radius: 100px;
-  background: rgba(255, 255, 255, 0.08);
+.control-center .group-toggle,
+.control-center .group-clear {
+  background: transparent;
+  border-color: transparent;
+  color: @yf_secondary;
+  min-height: 24px;
 }
 
-/* Text (not glyph) dismiss-all button of an expanded group */
-.notification-group-header .cc-group-clear {
-  min-height: 28px;
-  padding: 0 10px;
+.control-center .group-clear {
+  color: @yf_muted;
 }
 
-/* Armed state of the 2-step Clear All */
-.cc-clear-armed {
-  background: rgba(255, 96, 96, 0.35);
+.notification-stack-edge {
+  margin: 0 11px 1px;
+  min-height: 4px;
+  background: @yf_border;
+  border-radius: 0 0 7px 7px;
+}
+
+.notification-group-rest {
+  margin-top: 6px;
+}
+
+.widget-calendar,
+.widget-mpris-player {
+  background: @yf_well;
+  color: @yf_text;
+  border: 1px solid @yf_border;
+  border-radius: 11px;
+  padding: 8px;
+}
+
+.media-title {
+  font-weight: 700;
+}
+
+.media-subtitle,
+.volume-value,
+.widget-inhibitors {
+  color: @yf_muted;
+  font-size: 12px;
+}
+
+.control-center scale highlight {
+  background: @yf_accent;
 }

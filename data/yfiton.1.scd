@@ -20,7 +20,7 @@ io.github.pajecawav.yfiton.cc.
 ~/.config/yfiton/config.json
 	Configuration (JSON). See yfiton-config(5).
 
-~/.config/yfiton/style.css
+~/.config/yfiton/theme.css
 	GTK CSS theme overriding the built-in default.
 
 # SEE ALSO

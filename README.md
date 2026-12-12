@@ -1,9 +1,9 @@
 # yfiton
 
-A Rust clone of [SwayNotificationCenter](https://github.com/ErikReider/SwayNotificationCenter)
-for Wayland: notification daemon + control center, functional parity with
-upstream `b8017a4` plus the xdg-activation input-serial patch (clicking a
-notification focuses its window).
+A Wayland notification daemon and control center in Rust, based on
+[SwayNotificationCenter](https://github.com/ErikReider/SwayNotificationCenter).
+Clicking a notification action supplies the app with a user-initiated
+xdg-activation token it can use to focus its window.
 
 ## Stack
 
@@ -13,7 +13,7 @@ notification focuses its window).
   control API on `io.github.pajecawav.yfiton.cc`
 - xdg-activation-v1 with pointer-serial blessed tokens (click-to-focus)
 - Config: JSON (`~/.config/yfiton/config.json`), typed redesigned schema
-- Theming: GTK CSS (`~/.config/yfiton/style.css`)
+- Theming: GTK CSS (`~/.config/yfiton/theme.css`)
 - Scripting: notification scripts with SWAYNC_* env compatibility
 
 ## Binaries
@@ -26,15 +26,17 @@ notification focuses its window).
 
 ```sh
 cargo build
-scripts/headless-test.sh   # isolated dbus + headless sway + screenshots + API checks
-python3 scripts/verify-shots.py /tmp/opencode/yfiton-test/shot1-popups.png popups
-python3 scripts/verify-shots.py /tmp/opencode/yfiton-test/shot3-spec.png spec
-python3 scripts/verify-shots.py /tmp/opencode/yfiton-test/shot2-control-center.png cc
-cargo test
+xvfb-run -a env GDK_BACKEND=x11 cargo test
+scripts/e2e-test.sh
+YFITON_REDUCED_MOTION=1 scripts/e2e-test.sh
 ```
 
-The headless rig runs in its own D-Bus session and headless sway — it never
-touches your running desktop or notification daemon.
+The end-to-end rig starts Sway inside a private Xvfb display and D-Bus
+session. It feeds test notifications, drives actual mouse and keyboard
+input, and checks that a client window takes focus after a popup or history
+click. It prints a run directory with screenshots and logs. It requires Sway,
+Xvfb with `xvfb-run` and `xauth`, `xdotool`, `grim`, `notify-send`, `busctl`,
+`gdbus`, and Python with Pillow and GTK 4 PyGObject bindings.
 
 ## Install
 
@@ -47,20 +49,27 @@ makepkg -fi           # PKGBUILD included (Manjaro/Arch)
 Remember: only one daemon may own `org.freedesktop.Notifications` — stop
 swaync/dunst before starting yfiton.
 
+The built-in theme works without a CSS file. If you have an older
+`~/.config/yfiton/style.css` or a SwayNC theme, leave it under its original
+name. Renaming it to `theme.css` can override the new layout, especially
+if it contains a global reset such as `* { all: unset; }`.
+
+Use `~/.config/yfiton/theme.css` for overrides written for the current
+layout. Run `yfiton-client reload` after adding, editing, or removing it.
+
 ## Status
 
-Implemented: full notification spec (hints, urgency timeouts, synchronous
+Implemented: notification hints, urgency timeouts, synchronous
 replacement, transient semantics, actions, inline-reply, icon priority
-chain, progress values), popups with animations/gestures/close buttons,
-xdg-activation tokens, control center with grouped notification history,
+chain, progress values, popups with swipe gestures and close buttons,
+xdg-activation, control center with grouped notification history,
 DnD + inhibitors policy, config-driven widgets (title, dnd, label,
 buttons-grid, menubar, calendar, backlight, MPRIS, PulseAudio volume),
 inline body images, scripting, control API and client, packaging, DnD
 persistence.
 
-Remaining vs swaync: swipe-follow animation during gestures, per-app
-(PulseAudio sink-input) volume rows, event-driven MPRIS updates (currently
-1s snapshots), notification grouping config toggle.
+Remaining vs swaync: per-app volume rows, event-driven MPRIS updates
+(currently 1s snapshots), and a notification grouping toggle.
 
 ## License
 

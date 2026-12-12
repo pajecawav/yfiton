@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Side-by-side visual comparison: yfiton vs swaync (the user's fork build),
-# both themed with the user's real ~/.config/swaync/style.css (catppuccin),
-# in the isolated headless rig. Screenshots land in $T.
+# in the isolated headless rig. The fork uses the local swaync theme;
+# yfiton uses its own default. Screenshots land in $T.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
@@ -16,7 +16,6 @@ mkdir -p "$T/config/yfiton" "$T/config/swaync"
 rm -rf "$T/xdg"; mkdir -p "$T/xdg"; chmod 700 "$T/xdg"
 rm -f "$T"/*.png "$T"/*.log 2>/dev/null || true
 
-cp "$USER_CSS" "$T/config/yfiton/style.css"
 cp "$USER_CSS" "$T/config/swaync/style.css"
 
 cat > "$T/config/yfiton/config.json" <<'EOF'

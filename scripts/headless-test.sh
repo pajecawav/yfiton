@@ -28,9 +28,7 @@ chmod 700 "$T/xdg"
 rm -f "$T"/*.png "$T"/*.log 2>/dev/null || true
 
 cat > "$T/sway-config" <<'EOF'
-font monospace 10
 output * bg #1e1e2e solid_color
-bar { mode invisible }
 EOF
 
 cat > "$T/session.sh" <<EOF
@@ -38,19 +36,15 @@ set -u
 T="$T"
 BIN="$BIN"
 export XDG_RUNTIME_DIR="\$T/xdg"
-# No D-Bus service activation inside the rig: empty data dirs mean the
-# session bus sees no .service files, so stray daemons (xfce4-notifyd,
-# portals, ...) can never be auto-started to steal org.freedesktop.Notifications.
-mkdir -p "\$T/empty-data"
 export XDG_DATA_HOME="$HOME/.local/share"
 export XDG_DATA_DIRS="/usr/local/share:/usr/share"
-# isolated config: theme the rig with the user's real swaync CSS
 export XDG_CONFIG_HOME="\$T/config"
 mkdir -p "\$T/config/yfiton"
-cp "$HOME/.config/swaync/style.css" "\$T/config/yfiton/style.css"
 export WLR_BACKENDS=headless
 export WLR_LIBINPUT_NO_DEVICES=1
-export NO_AT_BRIDGE=1
+export GTK_A11Y=none
+export GSK_RENDERER=cairo
+export PULSE_SERVER="unix:\$XDG_RUNTIME_DIR/pulse"
 export GDK_BACKEND=wayland
 unset WAYLAND_DISPLAY DISPLAY SWAYSOCK 2>/dev/null || true
 

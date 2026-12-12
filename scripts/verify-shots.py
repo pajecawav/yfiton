@@ -4,8 +4,8 @@
 shot1-popups.png: expects two notification cards in the top-right corner
 (three were sent, id 2 was closed via the spec API before the shot),
 and no cards on the left half of the screen.
-shot2-control-center.png: expects a solid panel on the right edge with the
-rest of the screen clean.
+shot2-control-center.png: expects a solid panel on the right edge and
+a uniform backdrop elsewhere.
 """
 import sys
 from PIL import Image
@@ -78,17 +78,16 @@ def main(path, kind):
         print("OK: four spec cards top-right, transient auto-closed")
 
     elif kind == "cc":
-        # Panel on the right edge: a tall solid block, wider than a popup.
-        blocks = card_rows(img, w - w // 4, w - 10)
-        print(f"blocks found: {len(blocks)} (heights: {[len(b) for b in blocks]})")
-        assert len(blocks) == 1, f"expected one panel block, got {len(blocks)}"
-        assert len(blocks[0]) > h // 3, "control center panel too short"
         px = img.load()
+        backdrop = px[2, 2]
+        border = (66, 72, 95)
+        edge = [y for y in range(h) if close(px[w - 9, y], border)]
+        assert len(edge) > h // 3, "control center panel too short or missing"
         stray = sum(
             1
             for y in range(0, h)
             for x in range(0, w // 2)
-            if not close(px[x, y][:3], BG)
+            if not close(px[x, y][:3], backdrop)
         )
         assert stray < 50, f"left half is dirty: {stray} stray pixels"
         print("OK: control center panel on the right edge")

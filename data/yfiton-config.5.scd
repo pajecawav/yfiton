@@ -10,41 +10,40 @@ yfiton-config - the yfiton configuration file
 
 # DESCRIPTION
 
-JSON configuration. Unknown fields are rejected. All fields are optional;
-defaults mirror SwayNotificationCenter.
+JSON configuration. Unknown fields are rejected. Top-level fields are optional.
 
 # TOP-LEVEL FIELDS
 
 *timeout* (int, seconds, default 10)
 	Default notification timeout.
 
-*timeout-low* (int, seconds, default 5)
+*timeout_low* (int, seconds, default 5)
 
-*timeout-critical* (int, seconds, default 0)
+*timeout_critical* (int, seconds, default 0)
 	0 means critical notifications never expire.
 
-*notification-window-width* (int, default 500)
+*notification_window_width* (int, default 396)
 
-*notification-icon-size* (int, default 64)
+*notification_icon_size* (int, default 20)
 
-*image-visibility* ("always" | "when-available" | "never")
+*image_visibility* ("always" | "when-available" | "never")
 
-*control-center-width* (int, default 426)
+*control_center_width* (int, default 408)
 
-*text-empty* (string, default "No Notifications")
+*text_empty* (string, default "No notifications")
 
 *widgets* (array of strings)
 	Ordered control center widgets: "title", "dnd", "notifications",
 	"label", "buttons-grid", "menubar", "calendar", "backlight",
-	"inhibitors".
+	"inhibitors", "volume", "mpris".
 
-*widget-config* (object)
+*widget_config* (object)
 	Per-widget options keyed by widget name, each carrying a "type"
 	discriminator, e.g.:
 
 	{
 	  "widgets": ["title", "dnd", "notifications", "buttons-grid"],
-	  "widget-config": {
+	  "widget_config": {
 	    "title": { "type": "title", "format": "Notifications" },
 	    "buttons-grid": {
 	      "type": "buttons-grid",
@@ -58,10 +57,6 @@ defaults mirror SwayNotificationCenter.
 *scripts* (array)
 	Notification scripts run via sh -c with SWAYNC_* environment
 	variables (SwayNotificationCenter compatible). Each script has an
-	"exec" string, "run-on" ("receive" or "action") and optional
-	matchers: "app-name", "summary", "body", "category",
-	"desktop-entry", "urgency". The first matching script runs.
-
-# EXAMPLE
-
-A complete example is available in the repository README.
+	"exec" string, "run_on" ("receive" or "action") and optional
+	matchers: "app_name", "summary", "body", "category",
+	"desktop_entry", "urgency". The first matching script runs.
