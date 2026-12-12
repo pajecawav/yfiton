@@ -43,14 +43,36 @@ PulseAudio client processes (`pactl`, `pacat`) with a virtual sink.
 
 ## Install
 
+### Manjaro x86_64: download a package
+
+Open the latest successful [`main` run of CI](https://github.com/pajecawav/yfiton/actions/workflows/ci.yml?query=branch%3Amain+is%3Asuccess)
+and download `yfiton-manjaro-x86_64` under **Artifacts**. Unzip it and run
+these commands from the extracted directory:
+
 ```sh
-scripts/install.sh    # user-local: binaries, dbus service, systemd unit
-# or build a package:
-makepkg -fi           # PKGBUILD included (Manjaro/Arch)
+sudo pacman -Syu
+sudo pacman -U ./yfiton-*-x86_64.pkg.tar.zst
 ```
 
-Remember: only one daemon may own `org.freedesktop.Notifications` — stop
-swaync/dunst before starting yfiton.
+The package is built on Manjaro Stable. The download also contains the
+source archive used for the build. If the artifact has expired, run
+the **CI** workflow again on `main` from the Actions tab.
+
+### Build from source
+
+From a checkout on Manjaro or Arch, run `makepkg -si` as your normal user
+with `base-devel` installed. For a user-local development install with the
+build dependencies already available, run:
+
+```sh
+bash scripts/install.sh
+```
+
+### Start yfiton
+
+Only one daemon may own `org.freedesktop.Notifications`. In Sway, replace
+the old daemon's autostart command with `exec /usr/bin/yfiton` (or
+`exec ~/.local/bin/yfiton` for a user-local build), then log out and back in.
 
 The built-in theme works without a CSS file. If you have an older
 `~/.config/yfiton/style.css` or a SwayNC theme, leave it under its original

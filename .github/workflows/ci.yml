@@ -4,6 +4,10 @@ on:
   push:
     branches: [main]
   pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
 
 jobs:
   build:
@@ -28,3 +32,47 @@ jobs:
         run: cargo fmt --check
       - name: Tests
         run: xvfb-run -a -s '-screen 0 640x480x24 -noreset' env GDK_BACKEND=x11 cargo test --verbose
+
+  package-manjaro:
+    name: Package for Manjaro Stable
+    needs: build
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    container:
+      image: manjarolinux/base:20260322
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Install packaging dependencies
+        run: |
+          pacman -Syu --noconfirm --needed base-devel git rust scdoc gtk4 libadwaita gtk4-layer-shell libpulse
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Build package and archive its source
+        run: |
+          mkdir artifacts
+          source_archive="$PWD/artifacts/yfiton-source-$GITHUB_SHA.tar.gz"
+          git archive --format=tar.gz --prefix=yfiton/ -o "$source_archive" "$GITHUB_SHA"
+
+          build_dir=$(mktemp -d)
+          tar -xf "$source_archive" -C "$build_dir"
+          useradd --create-home builder
+          chown -R builder:builder "$build_dir"
+
+          cd "$build_dir/yfiton"
+          runuser -u builder -- env YFITON_PKGREL="1.$GITHUB_RUN_NUMBER" makepkg --noconfirm
+          cp ./*.pkg.tar.zst "$GITHUB_WORKSPACE/artifacts/"
+      - name: Verify package installation
+        run: |
+          pacman -U --noconfirm artifacts/*.pkg.tar.zst
+          test -x /usr/bin/yfiton
+          /usr/bin/yfiton-client --version
+      - name: Upload Manjaro package
+        uses: actions/upload-artifact@v7
+        with:
+          name: yfiton-manjaro-x86_64
+          path: artifacts/
+          if-no-files-found: error
