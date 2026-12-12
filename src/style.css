@@ -63,6 +63,16 @@
   margin-bottom: 4px;
 }
 
+.app-mixer {
+  border-top: 1px solid @yf_border;
+  padding-top: 6px;
+}
+
+.app-mixer-name {
+  color: @yf_secondary;
+  font-size: 12px;
+}
+
 .widget-dnd image,
 .widget-backlight image {
   color: @yf_muted;

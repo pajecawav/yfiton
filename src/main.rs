@@ -1,6 +1,7 @@
 // yfiton — a Rust clone of SwayNotificationCenter
 // License: GPL-3.0-only
 mod app;
+mod app_mixer;
 mod config;
 mod control_center;
 mod dbus_server;

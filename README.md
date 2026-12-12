@@ -29,6 +29,7 @@ cargo build
 xvfb-run -a env GDK_BACKEND=x11 cargo test
 scripts/e2e-test.sh
 YFITON_REDUCED_MOTION=1 scripts/e2e-test.sh
+YFITON_TEST_AUDIO=1 scripts/e2e-test.sh
 ```
 
 The end-to-end rig starts Sway inside a private Xvfb display and D-Bus
@@ -37,6 +38,8 @@ input, and checks that a client window takes focus after a popup or history
 click. It prints a run directory with screenshots and logs. It requires Sway,
 Xvfb with `xvfb-run` and `xauth`, `xdotool`, `grim`, `notify-send`, `busctl`,
 `gdbus`, and Python with Pillow and GTK 4 PyGObject bindings.
+The optional audio test uses private PipeWire, WirePlumber, and
+PulseAudio client processes (`pactl`, `pacat`) with a virtual sink.
 
 ## Install
 
@@ -109,6 +112,12 @@ badge while keeping those entries in history. The bell reflects Do Not
 Disturb, and the stream follows the daemon when it restarts. Use
 `#custom-yfiton.unread`, `.dnd`, `.open`, and `.offline` to style its states.
 
+### App volumes
+
+Include `"volume"` in the `widgets` list for the default output controls.
+When apps have playback streams, expand **App volumes** to adjust or mute
+them independently. Streams from the same app share one row.
+
 ## Status
 
 Implemented: notification hints, urgency timeouts, synchronous
@@ -120,8 +129,8 @@ buttons-grid, menubar, calendar, backlight, MPRIS, PulseAudio volume),
 inline body images, scripting, control API and client, packaging, DnD
 persistence.
 
-Remaining vs swaync: per-app volume rows, MPRIS shuffle/repeat controls,
-and a notification grouping toggle.
+Remaining vs swaync: MPRIS shuffle/repeat controls and a notification
+grouping toggle.
 
 ## License
 

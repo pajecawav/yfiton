@@ -61,8 +61,13 @@ pub fn run() {
 
         let cc_vol = std::rc::Rc::clone(&cc);
         glib::MainContext::default().spawn_local(async move {
-            while let Ok(crate::volume::VolumeEvent::Update(state)) = vol_rx.recv().await {
-                cc_vol.handle_volume(state);
+            while let Ok(event) = vol_rx.recv().await {
+                match event {
+                    crate::volume::VolumeEvent::Update(state) => cc_vol.handle_volume(state),
+                    crate::volume::VolumeEvent::Applications(apps) => {
+                        cc_vol.handle_app_volumes(apps)
+                    }
+                }
             }
         });
 

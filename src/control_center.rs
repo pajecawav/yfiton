@@ -10,6 +10,7 @@ use gtk::{glib, pango, prelude::*};
 use gtk4 as gtk;
 use gtk4_layer_shell::{Edge, KeyboardMode, Layer, LayerShell};
 
+use crate::app_mixer::AppMixer;
 use crate::config::{ButtonDef, Config, WidgetConfig};
 use crate::dbus_server::{CLOSED_DISMISSED, DbusCommand, SharedState, UiEvent};
 use crate::media_widget::MediaWidget;
@@ -19,7 +20,7 @@ use crate::notification_window::{
 };
 use crate::params::NotifyParams;
 use crate::slide_bin::SlideBin;
-use crate::volume::{PulseHandle, VolumeState};
+use crate::volume::{AppVolume, PulseHandle, VolumeState};
 
 #[derive(Default)]
 struct Store {
@@ -127,6 +128,7 @@ pub struct ControlCenter {
     pulse: Option<PulseHandle>,
     volume: RefCell<Option<VolumeWidget>>,
     volume_state: RefCell<Option<VolumeState>>,
+    app_volumes: RefCell<Vec<AppVolume>>,
     syncing_volume: Cell<bool>,
 }
 
@@ -187,6 +189,7 @@ impl ControlCenter {
             players: RefCell::default(),
             volume: RefCell::default(),
             volume_state: RefCell::default(),
+            app_volumes: RefCell::default(),
             syncing_volume: Cell::new(false),
         });
 
@@ -827,8 +830,9 @@ impl ControlCenter {
     }
 
     fn build_volume(self: &Rc<Self>) -> gtk::Widget {
-        let root = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+        let root = gtk::Box::new(gtk::Orientation::Vertical, 7);
         root.add_css_class("widget-volume");
+        let output = gtk::Box::new(gtk::Orientation::Horizontal, 8);
         let mute = gtk::ToggleButton::new();
         mute.add_css_class("icon-button");
         mute.set_icon_name("audio-volume-high-symbolic");
@@ -841,16 +845,16 @@ impl ControlCenter {
         label.add_css_class("volume-value");
         slider.set_sensitive(false);
         mute.set_sensitive(false);
-        slider.connect_value_changed({
+        slider.connect_change_value({
             let center = Rc::downgrade(self);
-            move |slider| {
+            move |_, _, percent| {
                 if let Some(center) = center.upgrade()
-                    && !center.syncing_volume.get()
                     && let (Some(pulse), Some(state)) =
                         (&center.pulse, center.volume_state.borrow().as_ref())
                 {
-                    pulse.set_percent(&state.sink_name, slider.value() as u32);
+                    pulse.set_percent(state, percent.round().clamp(0.0, 100.0) as u32);
                 }
+                glib::Propagation::Proceed
             }
         });
         mute.connect_toggled({
@@ -865,16 +869,26 @@ impl ControlCenter {
                 }
             }
         });
-        root.append(&mute);
-        root.append(&slider);
-        root.append(&label);
+        output.append(&mute);
+        output.append(&slider);
+        output.append(&label);
+        root.append(&output);
+        let mixer = self.pulse.as_ref().map(|pulse| {
+            let mut mixer = AppMixer::new(pulse.clone());
+            mixer.update(&self.app_volumes.borrow());
+            root.append(&mixer.root);
+            mixer
+        });
         let volume = VolumeWidget {
             mute,
             slider,
             label,
+            mixer,
         };
         if let Some(state) = self.volume_state.borrow().as_ref() {
+            self.syncing_volume.set(true);
             volume.render(state);
+            self.syncing_volume.set(false);
         }
         *self.volume.borrow_mut() = Some(volume);
         root.upcast()
@@ -887,6 +901,18 @@ impl ControlCenter {
             self.syncing_volume.set(false);
         }
         *self.volume_state.borrow_mut() = Some(state);
+    }
+
+    pub fn handle_app_volumes(&self, apps: Vec<AppVolume>) {
+        if let Some(mixer) = self
+            .volume
+            .borrow_mut()
+            .as_mut()
+            .and_then(|widget| widget.mixer.as_mut())
+        {
+            mixer.update(&apps);
+        }
+        *self.app_volumes.borrow_mut() = apps;
     }
 
     pub fn handle_mpris(&self, players: Vec<PlayerInfo>) {
@@ -1018,6 +1044,7 @@ struct VolumeWidget {
     mute: gtk::ToggleButton,
     slider: gtk::Scale,
     label: gtk::Label,
+    mixer: Option<AppMixer>,
 }
 
 impl VolumeWidget {

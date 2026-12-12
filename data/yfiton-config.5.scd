@@ -37,6 +37,9 @@ JSON configuration. Unknown fields are rejected. Top-level fields are optional.
 	"label", "buttons-grid", "menubar", "calendar", "backlight",
 	"inhibitors", "volume", "mpris".
 
+	The "volume" widget controls the default output and shows an expandable
+	mixer for apps with active playback streams.
+
 *widget_config* (object)
 	Per-widget options keyed by widget name, each carrying a "type"
 	discriminator, e.g.:

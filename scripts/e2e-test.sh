@@ -28,6 +28,7 @@ T="$2"
 BIN="${YFITON_BIN:-$ROOT/target/debug/yfiton}"
 CLIENT="${YFITON_CLIENT:-$ROOT/target/debug/yfiton-client}"
 export XDG_RUNTIME_DIR="$T/runtime" XDG_CONFIG_HOME="$T/config" PULSE_SERVER="unix:$T/runtime/pulse"
+export XDG_STATE_HOME="$T/state"
 export GTK_A11Y=none GSK_RENDERER=cairo WLR_BACKENDS=x11 WLR_X11_OUTPUTS=1 WLR_RENDERER=pixman
 unset WAYLAND_DISPLAY SWAYSOCK
 mkdir -m 700 "$XDG_RUNTIME_DIR" "$XDG_CONFIG_HOME"
@@ -45,6 +46,22 @@ EOF
 PIDS=()
 trap 'kill "${PIDS[@]}" 2>/dev/null || true' EXIT
 trap 'echo "Failed at line $LINENO, artifacts in $T" >&2' ERR
+if [[ ${YFITON_TEST_AUDIO:-0} == 1 ]]; then
+    export PIPEWIRE_RUNTIME_DIR="$XDG_RUNTIME_DIR" PULSE_RUNTIME_PATH="$XDG_RUNTIME_DIR/pulse"
+    export PIPEWIRE_REMOTE=pipewire-0 PULSE_SERVER="unix:$PULSE_RUNTIME_PATH/native"
+    mkdir -p "$PULSE_RUNTIME_PATH"
+    pipewire > "$T/pipewire.log" 2>&1 &
+    PIDS+=("$!")
+    wireplumber --profile=policy > "$T/wireplumber.log" 2>&1 &
+    PIDS+=("$!")
+    pipewire-pulse > "$T/pipewire-pulse.log" 2>&1 &
+    PIDS+=("$!")
+    for _ in {1..100}; do
+        if pactl info >/dev/null 2>&1; then break; fi
+        sleep .05
+    done
+    pactl load-module module-null-sink sink_name=yfiton_test >/dev/null
+fi
 sway -d -c "$T/sway.conf" > "$T/sway.log" 2>&1 &
 PIDS+=("$!")
 for _ in {1..100}; do
@@ -514,6 +531,7 @@ sleep .25
 pass "Media reacts to playback and player changes, supports selection, and seeks only when offered"
 
 "$CLIENT" hide-cc
+settle
 "$CLIENT" waybar > "$T/waybar.jsonl" 2> "$T/waybar.log" &
 PIDS+=("$!")
 waybar_state() {
@@ -543,6 +561,7 @@ waybar_state dnd ' 1' dnd
 waybar_state dnd '' open
 count 1
 settle
+panel waybar-dnd
 click 1223 90
 waybar_state bell '' open
 "$CLIENT" hide-cc
@@ -563,3 +582,54 @@ waybar_state dnd '' dnd
 "$CLIENT" dnd-off
 waybar_state bell '' 'class'
 pass "The Waybar stream reconnects after the isolated daemon restarts"
+
+if [[ ${YFITON_TEST_AUDIO:-0} == 1 ]]; then
+    printf '{"widgets":["title","volume","notifications"]}\n' > "$XDG_CONFIG_HOME/yfiton/config.json"
+    "$CLIENT" reload
+    "$CLIENT" show-cc
+    for name in Music Music Other; do
+        pacat --playback --raw --device=yfiton_test --property="application.name=$name" \
+            --property="application.id=test.$name" < /dev/zero > "$T/play-$name.log" 2>&1 &
+        PIDS+=("$!")
+    done
+    settle
+    panel audio-collapsed
+    click 913 134
+    settle
+    shot audio-expanded
+    click 1050 94
+    click 1090 183
+    settle
+    click 903 183
+    settle
+    pactl --format=json list sink-inputs > "$T/audio-streams.json"
+    pactl --format=json list sinks > "$T/audio-sinks.json"
+    python3 - "$T" <<'PY'
+import json
+import sys
+from pathlib import Path
+
+root = Path(sys.argv[1])
+streams = json.loads((root / "audio-streams.json").read_text())
+sinks = json.loads((root / "audio-sinks.json").read_text())
+music = [stream for stream in streams if stream["properties"]["application.name"] == "Music"]
+other = [stream for stream in streams if stream["properties"]["application.name"] == "Other"]
+
+def volume(entry):
+    return [int(channel["value_percent"].rstrip("%")) for channel in entry["volume"].values()]
+
+assert len(music) == 2 and len(other) == 1, streams
+assert all(stream["mute"] and all(50 < value < 70 for value in volume(stream)) for stream in music), music
+assert not other[0]["mute"] and volume(other[0]) == [100, 100], other
+assert len(sinks) == 1 and not sinks[0]["mute"], sinks
+assert all(35 < value < 55 for value in volume(sinks[0])), sinks
+PY
+    click 903 183
+    settle
+    pactl --format=json list sink-inputs | python3 -c 'import json, sys; assert all(not stream["mute"] for stream in json.load(sys.stdin))'
+    pass "One volume row controls both streams of an app independently of other apps and the default output"
+fi
+
+if grep -E 'panicked|Gtk-CRITICAL|Gtk-ERROR|GLib-GObject-CRITICAL|Theme parser error|Aborting' "$T/yfiton-restarted.log"; then
+    exit 1
+fi
