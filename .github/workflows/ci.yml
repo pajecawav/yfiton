@@ -27,4 +27,4 @@ jobs:
       - name: Rustfmt
         run: cargo fmt --check
       - name: Tests
-        run: xvfb-run -a env GDK_BACKEND=x11 cargo test --verbose
+        run: xvfb-run -a -s '-screen 0 640x480x24 -noreset' env GDK_BACKEND=x11 cargo test --verbose
