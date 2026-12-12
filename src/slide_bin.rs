@@ -11,6 +11,8 @@ use gtk4::prelude::*;
 use gtk4::subclass::prelude::*;
 use gtk4::{self as gtk, Widget};
 
+pub const POPUP_SWIPE_GUTTER: i32 = 24;
+
 mod imp {
     use super::*;
     // Both imports are consumed by the #[glib::Properties] derive expansion.
@@ -27,6 +29,7 @@ mod imp {
         #[property(get, set = Self::set_offset, minimum = -5000.0, maximum = 5000.0)]
         pub offset: std::cell::Cell<f64>,
         pub animation: RefCell<Option<gtk::TickCallbackId>>,
+        pub popup: Cell<bool>,
     }
 
     impl SlideBin {
@@ -72,20 +75,28 @@ mod imp {
 
         fn measure(&self, orientation: gtk4::Orientation, for_size: i32) -> (i32, i32, i32, i32) {
             let widget = self.obj();
+            let gutter = widget.swipe_gutter();
             match (widget.child(), orientation) {
                 (Some(child), gtk4::Orientation::Horizontal) => {
                     let width = widget.width_request();
                     if width > 0 {
                         (width, width, -1, -1)
                     } else {
-                        child.measure(orientation, for_size)
+                        let (min, natural, min_baseline, natural_baseline) =
+                            child.measure(orientation, for_size);
+                        (
+                            min + gutter,
+                            natural + gutter,
+                            min_baseline,
+                            natural_baseline,
+                        )
                     }
                 }
                 // Vertical: keep the child's height so the row keeps its
                 // size.
                 (Some(child), _) => {
                     let width = if for_size >= 0 {
-                        for_size.max(child.measure(gtk::Orientation::Horizontal, -1).0)
+                        (for_size - gutter).max(child.measure(gtk::Orientation::Horizontal, -1).0)
                     } else {
                         for_size
                     };
@@ -101,9 +112,11 @@ mod imp {
                 && width > 0
                 && height > 0
             {
-                let transform = gtk4::gsk::Transform::new()
-                    .translate(&gtk4::graphene::Point::new(self.offset.get() as f32, 0.0));
-                child.allocate(width, height, baseline, Some(transform));
+                let gutter = widget.swipe_gutter();
+                let x = gutter as f32 + self.offset.get() as f32;
+                let transform =
+                    gtk4::gsk::Transform::new().translate(&gtk4::graphene::Point::new(x, 0.0));
+                child.allocate((width - gutter).max(1), height, baseline, Some(transform));
             }
         }
 
@@ -113,6 +126,13 @@ mod imp {
                 && widget.width() > 0
                 && widget.height() > 0
             {
+                if self.popup.get() && self.offset.get() > 0.0 {
+                    let width = f64::from((widget.width() - widget.swipe_gutter()).max(1));
+                    snapshot.push_opacity((1.0 - self.offset.get() / width).max(0.0));
+                    widget.snapshot_child(&child, snapshot);
+                    snapshot.pop();
+                    return;
+                }
                 widget.snapshot_child(&child, snapshot);
             }
         }
@@ -134,6 +154,20 @@ impl Default for SlideBin {
 }
 
 impl SlideBin {
+    pub fn for_popup() -> Self {
+        let slide = Self::default();
+        slide.imp().popup.set(true);
+        slide
+    }
+
+    fn swipe_gutter(&self) -> i32 {
+        if self.imp().popup.get() {
+            POPUP_SWIPE_GUTTER
+        } else {
+            0
+        }
+    }
+
     pub fn set_child(&self, child: &impl IsA<Widget>) {
         child.set_parent(self);
     }
@@ -196,6 +230,7 @@ impl SlideBin {
     pub fn attach_swipe(&self, surface: &impl IsA<Widget>, on_dismiss: impl Fn() + 'static) {
         let drag = gtk::GestureDrag::new();
         drag.set_propagation_phase(gtk::PropagationPhase::Capture);
+        let popup = self.imp().popup.get();
         let horizontal = Rc::new(Cell::new(false));
         drag.connect_drag_begin({
             let slide = self.downgrade();
@@ -203,15 +238,12 @@ impl SlideBin {
             let horizontal = horizontal.clone();
             move |drag, x, y| {
                 horizontal.set(false);
-                if let (Some(slide), Some(surface)) = (slide.upgrade(), surface.upgrade()) {
-                    if !slide
+                if let (Some(slide), Some(surface)) = (slide.upgrade(), surface.upgrade())
+                    && !slide
                         .pick(x, y, gtk::PickFlags::DEFAULT)
                         .is_some_and(|target| target == surface || target.is_ancestor(&surface))
-                    {
-                        drag.set_state(gtk::EventSequenceState::Denied);
-                        return;
-                    }
-                    slide.stop_animation();
+                {
+                    drag.set_state(gtk::EventSequenceState::Denied);
                 }
             }
         });
@@ -228,22 +260,42 @@ impl SlideBin {
                         return;
                     }
                     horizontal.set(drag.set_state(gtk::EventSequenceState::Claimed));
+                    if horizontal.get()
+                        && let Some(slide) = slide.upgrade()
+                    {
+                        slide.stop_animation();
+                    }
                 }
                 if horizontal.get()
                     && let Some(slide) = slide.upgrade()
                 {
-                    slide.set_offset(dx);
+                    let offset = if popup && dx < 0.0 {
+                        // Follow the pointer initially, then approach the
+                        // gutter limit without hitting a hard stop.
+                        let limit = f64::from(POPUP_SWIPE_GUTTER);
+                        dx * limit / (limit - dx)
+                    } else {
+                        dx
+                    };
+                    slide.set_offset(offset);
                 }
             }
         });
         drag.connect_drag_end({
             let slide = self.downgrade();
             let horizontal = horizontal.clone();
+            let on_dismiss = Rc::new(on_dismiss);
             move |_, dx, _| {
                 if let Some(slide) = slide.upgrade()
                     && horizontal.replace(false)
                 {
-                    if dx.abs() >= (f64::from(slide.width()) * 0.26).clamp(65.0, 120.0) {
+                    let width = f64::from(slide.width() - slide.swipe_gutter());
+                    let threshold = (width * 0.26).clamp(65.0, 120.0);
+                    if popup && dx >= threshold {
+                        slide.set_sensitive(false);
+                        let dismiss = on_dismiss.clone();
+                        slide.animate_to(width, 170, move || dismiss());
+                    } else if !popup && dx.abs() >= threshold {
                         slide.animate_to(dx.signum() * f64::from(slide.width()), 170, || {});
                         on_dismiss();
                     } else {

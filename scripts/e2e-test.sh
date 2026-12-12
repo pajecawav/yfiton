@@ -237,9 +237,25 @@ xdotool mouseup 1
 settle
 count 1
 card swipe-restored
+left_before=$L
+width_before=$((R - L))
 move "$((L + 160))" "$((Y + 56))"
 xdotool mousedown 1
 move "$((L + 30))" "$((Y + 56))"
+sleep .08
+card swipe-resisted
+[[ $((left_before - L)) -ge 5 && $((left_before - L)) -le 24 ]]
+# A fractional-pixel translation can change the antialiased edge by a pixel.
+[[ $((R - L)) -ge $((width_before - 2)) && $((R - L)) -le $((width_before + 2)) ]]
+xdotool mouseup 1
+settle
+count 1
+card swipe-left-restored
+[[ "$L" == "$left_before" ]]
+
+move "$((L + 160))" "$((Y + 56))"
+xdotool mousedown 1
+move "$((L + 300))" "$((Y + 56))"
 sleep .08
 xdotool mouseup 1
 count 0
@@ -249,7 +265,7 @@ if signal ActionInvoked "$id" "'default'"; then
     echo "Swiping invoked the default action" >&2
     exit 1
 fi
-pass "Short swipe returns; long swipe dismisses without invoking the action"
+pass "Left swipe resists without clipping; a long right swipe dismisses without invoking the action"
 
 "$CLIENT" dnd-on >/dev/null
 notify Chat 0 60000 'Quiet delivery' 'Goes straight into history.' >/dev/null
@@ -490,6 +506,13 @@ done
 [[ "$(focused)" == 'Other window' ]]
 id="$(notify Focus 0 60000 'Focus this app' 'Open the existing window.' default Open)"
 settle
+# The reserved strip to the left of the card must pass clicks through
+# to the tiled window underneath.
+click 865 72
+settle
+grep -Eq 'wl_pointer#[0-9]+\.button\([^)]*, 272, 1\)' "$T/focus.log"
+count 1
+pass "The popup's invisible swipe gutter passes clicks through"
 # Keep the geometry probe predictable over the tiled fixture windows.
 click 965 72
 count 0

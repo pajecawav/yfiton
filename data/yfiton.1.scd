@@ -15,6 +15,9 @@ org.freedesktop.Notifications D-Bus name, renders popup notifications and a
 control center panel on Wayland (layer-shell), and exposes a control API on
 io.github.pajecawav.yfiton.cc.
 
+A pop-up can be dismissed by swiping it to the right. Pulling it to the
+left meets resistance and returns the pop-up to its original position.
+
 # FILES
 
 ~/.config/yfiton/config.json

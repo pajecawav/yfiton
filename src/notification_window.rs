@@ -14,7 +14,7 @@ use crate::config::{self, Config};
 use crate::dbus_server::{CLOSED_DISMISSED, CLOSED_EXPIRED, DbusCommand, UiEvent};
 use crate::icons;
 use crate::params::{NotifyParams, Urgency};
-use crate::slide_bin::SlideBin;
+use crate::slide_bin::{POPUP_SWIPE_GUTTER, SlideBin};
 use crate::xdg_activation::XdgActivation;
 
 struct Popup {
@@ -45,6 +45,25 @@ impl NotiArea {
         win.set_anchor(Edge::Right, true);
         win.set_margin(Edge::Top, 7);
         win.set_margin(Edge::Right, 7);
+        win.connect_realize(|win| {
+            if let Some(surface) = win.surface() {
+                let set_popup_input_region =
+                    |surface: &gtk::gdk::Surface, width: i32, height: i32| {
+                        let area = gtk::cairo::RectangleInt::new(
+                            POPUP_SWIPE_GUTTER,
+                            0,
+                            (width - POPUP_SWIPE_GUTTER).max(0),
+                            height,
+                        );
+                        surface
+                            .set_input_region(Some(&gtk::cairo::Region::create_rectangle(&area)));
+                    };
+                // The gutter is only for drawing a leftward drag. Clicks in
+                // the empty area should reach the window below the pop-up.
+                set_popup_input_region(&surface, surface.width(), surface.height());
+                surface.connect_layout(set_popup_input_region);
+            }
+        });
         if let Some(activation) = &actions.activation {
             activation.track_events(&win);
         }
@@ -73,7 +92,12 @@ impl NotiArea {
 
     fn resize(&self) {
         let monitor = output_geometry(&self.win);
-        let width = self.cfg.borrow().notification_window_width.max(240);
+        let width = self
+            .cfg
+            .borrow()
+            .notification_window_width
+            .max(240)
+            .saturating_add(POPUP_SWIPE_GUTTER);
         let width = monitor.map_or(width, |g| width.min((g.width() - 20).max(1)));
         self.win.set_size_request(width, 1);
         self.win.set_default_size(width, 1);
@@ -440,7 +464,11 @@ pub fn build_card(
     actions: &CardActions,
     history: Option<HistoryMeta<'_>>,
 ) -> SlideBin {
-    let slide = SlideBin::default();
+    let slide = if history.is_some() {
+        SlideBin::default()
+    } else {
+        SlideBin::for_popup()
+    };
     let outer = gtk::Box::new(gtk::Orientation::Vertical, 0);
     outer.add_css_class("notification-row");
     slide.set_child(&outer);
