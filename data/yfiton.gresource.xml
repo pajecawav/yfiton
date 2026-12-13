@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<gresources>
+  <gresource prefix="/io/github/pajecawav/yfiton/icons">
+    <file alias="preferences-system-notifications-symbolic.svg">icons/preferences-system-notifications-symbolic.svg</file>
+    <file alias="notifications-disabled-symbolic.svg">icons/notifications-disabled-symbolic.svg</file>
+  </gresource>
+</gresources>

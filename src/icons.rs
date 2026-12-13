@@ -10,6 +10,12 @@ use gtk4::prelude::*;
 use crate::config::ImageVisibility;
 use crate::params::{ImageData, NotifyParams};
 
+pub fn add_notification_icon_fallbacks(theme: &gtk::IconTheme) {
+    gtk::gio::resources_register_include!("yfiton.gresource")
+        .expect("register bundled notification icons");
+    theme.add_resource_path("/io/github/pajecawav/yfiton/icons");
+}
+
 /// Convert spec image-data (pixbuf-style RGB/RGBA, non-premultiplied,
 /// rowstrided) into a GdkTexture. gdk MemoryFormat::R8G8B8A8_PREMULTIPLIED
 /// matches the pixbuf byte order, so we only premultiply and repack rows.
@@ -161,6 +167,41 @@ pub fn set_notification_image(img: &gtk::Image, param: &NotifyParams, visibility
             img.set_icon_name(Some("image-missing"));
         } else {
             img.set_visible(false);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[gtk4::test]
+    fn notification_bells_resolve_without_a_system_icon_theme() {
+        let theme = gtk::IconTheme::new();
+        theme.set_search_path(&[]);
+        theme.set_resource_path(&[]);
+        theme.set_theme_name(Some("yfiton-test-no-icons"));
+        add_notification_icon_fallbacks(&theme);
+
+        for name in [
+            "preferences-system-notifications-symbolic",
+            "notifications-disabled-symbolic",
+        ] {
+            assert!(theme.has_icon(name), "missing {name}");
+            let icon = theme.lookup_icon(
+                name,
+                &[],
+                16,
+                1,
+                gtk::TextDirection::Ltr,
+                gtk::IconLookupFlags::empty(),
+            );
+            assert!(icon.is_symbolic(), "{name} cannot be recolored");
+            let file = icon.file().expect("expected an icon file");
+            assert!(
+                file.uri()
+                    .starts_with("resource:///io/github/pajecawav/yfiton/icons/")
+            );
         }
     }
 }

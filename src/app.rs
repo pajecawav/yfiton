@@ -25,6 +25,7 @@ pub fn run() {
         let cfg = config::load();
         config::set_current(&cfg);
         let display = gtk::gdk::Display::default().expect("a GTK display is required");
+        crate::icons::add_notification_icon_fallbacks(&gtk::IconTheme::for_display(&display));
         let base_css = gtk::CssProvider::new();
         base_css.load_from_string(include_str!("style.css"));
         gtk::style_context_add_provider_for_display(
