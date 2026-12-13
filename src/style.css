@@ -116,8 +116,37 @@
   background: transparent;
 }
 
-.control-center scrollbar slider {
-  background: #67708e;
+.history-scroll > scrollbar.vertical {
+  margin: 0 0 0 6px;
+  background: transparent;
+  border: none;
+  box-shadow: none;
+}
+
+.history-scroll > scrollbar.vertical > range > trough {
+  min-width: 10px;
+  margin: 4px 0;
+  background: @yf_well;
+  border: none;
+  border-radius: 6px;
+}
+
+.history-scroll > scrollbar.vertical slider {
+  min-width: 6px;
+  min-height: 28px;
+  margin: 2px;
+  border: none;
+  border-radius: 6px;
+  background: alpha(@yf_muted, 0.72);
+}
+
+.history-scroll > scrollbar.vertical slider:hover,
+.history-scroll > scrollbar.vertical slider:active {
+  background: @yf_accent;
+}
+
+.history-scroll > scrollbar.vertical.left {
+  margin: 0 6px 0 0;
 }
 
 .cc-empty {

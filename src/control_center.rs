@@ -77,7 +77,9 @@ impl History {
         list.add_css_class("cc-list");
         list.set_valign(gtk::Align::Start);
         let scroll = gtk::ScrolledWindow::new();
+        scroll.add_css_class("history-scroll");
         scroll.set_policy(gtk::PolicyType::Never, gtk::PolicyType::Automatic);
+        scroll.set_overlay_scrolling(false);
         scroll.set_child(Some(&list));
 
         let empty = gtk::Box::new(gtk::Orientation::Vertical, 8);
