@@ -20,7 +20,6 @@ use crate::xdg_activation::XdgActivation;
 struct Popup {
     revealer: gtk::Revealer,
     timer: Option<glib::SourceId>,
-    inline_reply: bool,
     transient: bool,
 }
 
@@ -41,6 +40,14 @@ impl NotiArea {
         win.add_css_class("notification-window");
         win.set_application(Some(app));
         win.init_layer_shell();
+        win.set_keyboard_mode(KeyboardMode::None);
+        win.connect_is_active_notify(|win| {
+            win.set_keyboard_mode(if win.is_active() {
+                KeyboardMode::OnDemand
+            } else {
+                KeyboardMode::None
+            });
+        });
         win.set_anchor(Edge::Top, true);
         win.set_anchor(Edge::Right, true);
         win.set_margin(Edge::Top, 7);
@@ -152,7 +159,7 @@ impl NotiArea {
         while let Some(child) = self.list.first_child() {
             self.list.remove(&child);
         }
-        self.update_keyboard_mode();
+        self.win.set_keyboard_mode(KeyboardMode::None);
     }
 
     fn show(self: &Rc<Self>, param: &Arc<NotifyParams>, replace: Option<u32>) {
@@ -189,6 +196,7 @@ impl NotiArea {
                     .upgrade()
                     .is_some_and(|motion| motion.contains_pointer());
                 let typing = inline_reply
+                    && area.win.is_active()
                     && card.upgrade().is_some_and(|card| {
                         gtk::prelude::GtkWindowExt::focus(&area.win).is_some_and(|focus| {
                             focus.is_ancestor(&card) && focus.is::<gtk::Text>()
@@ -212,12 +220,10 @@ impl NotiArea {
             Popup {
                 revealer: revealer.clone(),
                 timer,
-                inline_reply,
                 transient,
             },
         );
         self.order.borrow_mut().push_front(id);
-        self.update_keyboard_mode();
         self.win.set_visible(true);
         if is_new {
             revealer.set_reveal_child(true);
@@ -255,17 +261,13 @@ impl NotiArea {
         }
     }
 
-    fn update_keyboard_mode(&self) {
-        let has_reply = self.cards.borrow().values().any(|card| card.inline_reply);
-        self.win.set_keyboard_mode(if has_reply {
-            KeyboardMode::OnDemand
-        } else {
-            KeyboardMode::None
-        });
-    }
-
     fn take_popup(&self, id: u32) -> Option<gtk::Revealer> {
         let card = self.cards.borrow_mut().remove(&id)?;
+        if gtk::prelude::GtkWindowExt::focus(&self.win)
+            .is_some_and(|focus| focus.is_ancestor(&card.revealer))
+        {
+            self.win.set_keyboard_mode(KeyboardMode::None);
+        }
         self.order.borrow_mut().retain(|other| *other != id);
         if let Some(timer) = card.timer {
             timer.remove();
@@ -277,7 +279,6 @@ impl NotiArea {
         let Some(reveal) = self.take_popup(id) else {
             return;
         };
-        self.update_keyboard_mode();
         reveal.set_sensitive(false);
         reveal.set_can_target(false);
         reveal.set_transition_duration(160);
@@ -464,10 +465,11 @@ pub fn build_card(
     actions: &CardActions,
     history: Option<HistoryMeta<'_>>,
 ) -> SlideBin {
-    let slide = if history.is_some() {
-        SlideBin::default()
-    } else {
+    let floating = history.is_none();
+    let slide = if floating {
         SlideBin::for_popup()
+    } else {
+        SlideBin::default()
     };
     let outer = gtk::Box::new(gtk::Orientation::Vertical, 0);
     outer.add_css_class("notification-row");
@@ -606,6 +608,27 @@ pub fn build_card(
                 .unwrap_or("Write a reply…"),
         ));
         entry.update_property(&[gtk::accessible::Property::Label("Reply")]);
+        if floating {
+            let click = gtk::GestureClick::new();
+            click.set_button(1);
+            click.set_propagation_phase(gtk::PropagationPhase::Capture);
+            click.connect_pressed({
+                let entry = entry.downgrade();
+                move |_, _, _, _| {
+                    if let Some(entry) = entry.upgrade()
+                        && let Some(win) = entry.root().and_downcast::<gtk::Window>()
+                    {
+                        // The compositor has already routed this click. Request
+                        // focus now; is-active switches back to on-demand.
+                        if !win.is_active() {
+                            win.set_keyboard_mode(KeyboardMode::Exclusive);
+                        }
+                        entry.grab_focus();
+                    }
+                }
+            });
+            entry.add_controller(click);
+        }
         let label = if reply.text.is_empty() {
             "Send"
         } else {

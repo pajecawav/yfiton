@@ -504,13 +504,33 @@ for _ in {1..40}; do
     sleep .05
 done
 [[ "$(focused)" == 'Other window' ]]
+move 970 75
+id="$(notify Chat 0 60000 'Reply without stealing focus' 'A new message.' inline-reply Send)"
+settle
+xdotool key space
+settle
+grep -Eq 'wl_keyboard#[0-9]+\.key\([^)]*, 57, 1\)' "$T/focus.log"
+card reply-keeps-focus
+click "$((L + 60))" "$((B - 22))"
+settle
+click 970 330
+xdotool key space
+settle
+[[ "$(grep -Ec 'wl_keyboard#[0-9]+\.key\([^)]*, 57, 1\)' "$T/focus.log")" == 2 ]]
+api CloseNotification u "$id"
+count 0
+settle
+pass "A reply-capable popup leaves Space with the focused application"
+
 id="$(notify Focus 0 60000 'Focus this app' 'Open the existing window.' default Open)"
 settle
 # The reserved strip to the left of the card must pass clicks through
 # to the tiled window underneath.
+mouse_press='wl_pointer#[0-9]+\.button\([^)]*, 272, 1\)'
+presses_before="$(grep -Ec "$mouse_press" "$T/focus.log" || true)"
 click 865 72
 settle
-grep -Eq 'wl_pointer#[0-9]+\.button\([^)]*, 272, 1\)' "$T/focus.log"
+[[ "$(grep -Ec "$mouse_press" "$T/focus.log")" == "$((presses_before + 1))" ]]
 count 1
 pass "The popup's invisible swipe gutter passes clicks through"
 # Keep the geometry probe predictable over the tiled fixture windows.
