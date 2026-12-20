@@ -49,7 +49,8 @@ PulseAudio client processes (`pactl`, `pacat`) with a virtual sink.
 
 ### Manjaro x86_64: download a package
 
-Open the latest successful [CI run](https://github.com/pajecawav/yfiton/actions/workflows/ci.yml)
+For a manual install without compiling, open the latest successful
+[CI run](https://github.com/pajecawav/yfiton/actions/workflows/ci.yml)
 for a version tag (such as `v0.2.0`) and download `yfiton-manjaro-x86_64`
 under **Artifacts**. Unzip it and run these commands from the extracted
 directory:
@@ -60,10 +61,11 @@ sudo pacman -U ./yfiton-*-x86_64.pkg.tar.zst
 ```
 
 The package is built on Manjaro Stable and comes with its source archive.
-Push a `v*` tag to build a new package. Pushes to `main` and pull requests
-run the usual checks without building a package.
+To update, download the package from a newer tag and repeat `pacman -U`.
+Pushes to `main` and pull requests run the usual checks; pushing a `v*`
+tag also builds the package.
 
-### Build from source
+### Install or update from a checkout
 
 From a checkout on Manjaro or Arch, run `makepkg -si` as your normal user
 with `base-devel` installed. For a user-local development install with the
@@ -72,6 +74,13 @@ build dependencies already available, run:
 ```sh
 bash scripts/install.sh
 ```
+
+For later updates from the same checkout, run `git pull --ff-only` and
+repeat the install command you used. After updating, restart the running
+daemon using your usual session setup, or log out and back in.
+
+Maintainers can opt into [manual GitHub Release and AUR publishing](docs/publishing.md)
+later; neither is needed for the install paths above.
 
 ### Start yfiton
 
